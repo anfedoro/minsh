@@ -1,0 +1,26 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local MVP storage
+*.db
+
+# Local secrets
+.env
+.codex/
+
+*.db.lock
+*.db-wal
+*.db-shm
+.codebase-memory/
+.DS_Store
+._*
+.pytest_cache/
+.ruff_cache/

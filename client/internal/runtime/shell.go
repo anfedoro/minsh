@@ -1,0 +1,176 @@
+package runtime
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"minsh/client/internal/tunnel"
+	"minsh/client/stdio/shell"
+)
+
+// ErrTunnelCredentialsRejected is terminal for the current enrollment.
+var ErrTunnelCredentialsRejected = errors.New("tunnel credentials rejected; check the endpoint and run login")
+
+// The engine outlives individual connections. A reconnect always gets a fresh
+// connection context, while accepted nohup jobs run under their own context.
+func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string, out io.Writer) error {
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(c.Config.Mux.Endpoint+"\x00"+deviceID)))
+	engine, err := shell.Open(c.Paths, scope)
+	if err != nil {
+		return err
+	}
+	defer engine.Close()
+	if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
+		return errors.New("configuration changed before connecting")
+	}
+	pause := time.Second
+	for ctx.Err() == nil {
+		dial, stop := context.WithTimeout(ctx, 15*time.Second)
+		conn, err := d.Dial(dial)
+		stop()
+		if err == nil {
+			started := time.Now()
+			err = c.connected(ctx, conn, engine, out)
+			if time.Since(started) > 30*time.Second {
+				pause = time.Second
+			}
+		}
+		err = tunnel.ClassifyDialError(err)
+		var auth *tunnel.AuthError
+		var closeErr *tunnel.WebSocketCloseError
+		if errors.As(err, &closeErr) && closeErr.Code == 4001 {
+			fmt.Fprintln(out, "MINSH connection replaced by another client")
+			return nil
+		}
+		if errors.As(err, &auth) || errors.As(err, &closeErr) && (closeErr.Code == 4003 || closeErr.Code == 4401) {
+			return ErrTunnelCredentialsRejected
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		fmt.Fprintln(out, "MINSH disconnected; retrying")
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(pause):
+		}
+		pause = min(30*time.Second, pause*2)
+	}
+	return nil
+}
+
+func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *shell.Engine, out io.Writer) error {
+	ctx, cancel := context.WithCancel(parent)
+	var wg sync.WaitGroup
+	defer func() { cancel(); conn.Close(); wg.Wait() }()
+	send := func(msg any) error {
+		body, err := json.Marshal(msg)
+		if err != nil {
+			return err
+		}
+		deadline, stop := context.WithTimeout(ctx, 15*time.Second)
+		defer stop()
+		return conn.Write(deadline, body)
+	}
+	version := engine.TreeVersion()
+	if err := send(map[string]any{"v": 3, "type": "hello", "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
+		return err
+	}
+	timeout, stop := context.WithTimeout(ctx, 15*time.Second)
+	b, err := conn.Read(timeout)
+	stop()
+	if err != nil {
+		return err
+	}
+	var welcome struct{ Type, Host string }
+	if json.Unmarshal(b, &welcome) != nil || welcome.Type != "ready" || !engine.SetHost(welcome.Host) {
+		return errors.New("invalid host assignment")
+	}
+	fmt.Fprintln(out, "Connected to MINSH; shell ready")
+	// Coalesce change notifications. Never rely on delivery for authorization.
+	var versionMu sync.Mutex
+	notify := func() error {
+		versionMu.Lock()
+		defer versionMu.Unlock()
+		if next := engine.TreeVersion(); next != version {
+			if err := send(map[string]string{"type": "invalidate", "version": next}); err != nil {
+				return err
+			}
+			version = next
+		}
+		return nil
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if notify() != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	slots := make(chan struct{}, 16)
+	for {
+		b, err := conn.Read(ctx)
+		if err != nil {
+			return err
+		}
+		var msg struct {
+			Type, ID, Caller, Command, Tag string
+			Timeout                        int `json:"timeout_seconds"`
+		}
+		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil || msg.Type != "request" || msg.ID == "" || msg.Caller == "" {
+			return errors.New("unexpected router frame")
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			if err := send(map[string]any{"type": "busy", "id": msg.ID}); err != nil {
+				return err
+			}
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			if msg.Timeout < 1 || msg.Timeout > 120 {
+				msg.Timeout = 120
+			}
+			request, stop := context.WithTimeout(ctx, time.Duration(msg.Timeout)*time.Second)
+			defer stop()
+			r := engine.Execute(request, msg.Caller, msg.Command)
+			reply := map[string]any{"type": "result", "id": msg.ID, "result": r}
+			if tag := engine.MetadataTag(msg.Command, r); tag != "" {
+				// Order conditional replies with invalidations. Until the server
+				// receives the new version, return the full, freshly checked result.
+				versionMu.Lock()
+				defer versionMu.Unlock()
+				if engine.TreeVersion() == version {
+					reply["tag"] = tag
+					if tag == msg.Tag {
+						reply["type"] = "unchanged"
+						delete(reply, "result")
+					}
+				}
+			}
+			if ctx.Err() == nil && send(reply) != nil {
+				cancel()
+			}
+		}()
+	}
+}

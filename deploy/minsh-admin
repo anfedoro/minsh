@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+case "${1-}" in
+  init|setup|recover|restore) ;;
+  *) echo "Usage: minsh-admin init [--wipe] | setup | recover [--reason lost] | restore --backup FILE" >&2; exit 2 ;;
+esac
+cd /var/lib/minsh
+exec runuser -u minsh -- env -i PATH=/usr/bin:/bin MINSH_ENV_FILE=/etc/minsh/server.env /opt/minsh/.venv/bin/minsh-server "$@"

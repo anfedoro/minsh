@@ -1,0 +1,53 @@
+name: minsh
+
+x-server: &server
+  image: ${MINSH_IMAGE:-minsh-server:local}
+  user: "10001:10001"
+  environment:
+    MINSH_HOST: ${MINSH_HOST:-0.0.0.0}
+    MINSH_PORT: ${MINSH_PORT:-3600}
+    MINSH_PUBLIC_BASE_URL: ${MINSH_PUBLIC_BASE_URL:?Set the public HTTPS origin or http://localhost:3600}
+    # Forward only server settings. Omitted values use the application's defaults.
+    MINSH_REQUEST_EXECUTION_TIMEOUT_SECONDS:
+    MINSH_UPSTREAM_KEEPALIVE_SECONDS:
+    MINSH_ENROLLMENT_TTL_SECONDS:
+    MINSH_ENROLLMENT_CLEANUP_INTERVAL_SECONDS:
+    MINSH_MAX_PENDING_ENROLLMENTS:
+    MINSH_MAX_DEVICES_PER_PRINCIPAL:
+    MINSH_ENROLLMENT_RATE_WINDOW_SECONDS:
+    MINSH_ENROLLMENT_RATE_PER_SOURCE:
+    MINSH_ENROLLMENT_RATE_GLOBAL:
+    MINSH_BROWSER_CODE_ATTEMPTS_PER_SOURCE:
+    MINSH_BROWSER_CODE_ATTEMPTS_PER_PRINCIPAL:
+    MINSH_ENROLLMENT_RATE_MAX_SOURCE_BUCKETS:
+    MINSH_ENROLLMENT_RATE_MAX_PRINCIPAL_BUCKETS:
+    MINSH_MAX_DEVICE_IN_FLIGHT:
+  volumes:
+    - state:/var/lib/minsh
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777,noexec,nosuid,nodev
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+
+services:
+  server:
+    <<: *server
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${MINSH_PORT:-3600}:${MINSH_PORT:-3600}"
+  admin:
+    <<: *server
+    profiles: [admin]
+    logging:
+      driver: none
+    healthcheck:
+      disable: true
+    network_mode: none
+    command: ["--help"]
+
+volumes:
+  state:

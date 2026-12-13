@@ -1,0 +1,91 @@
+package shell
+
+import (
+	"bytes"
+	"context"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestStdioBinary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the real client")
+	}
+	p, dir, _ := fixture(t)
+	pdf, err := os.ReadFile("../tests/integration/testdata/text-and-scan.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "scan.pdf"), pdf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	exe := filepath.Join(t.TempDir(), "minsh")
+	if b, err := exec.CommandContext(ctx, "go", "build", "-o", exe, "../../cmd/minsh-client").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, b)
+	}
+	cmd := exec.CommandContext(ctx, exe, "--config", p.ConfigPath, "--state-dir", p.StateDir, "stdio")
+	cmd.Stderr = os.Stderr
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "minsh" {
+		t.Fatalf("tools %v %v", tools, err)
+	}
+	for _, line := range []string{
+		"ls /", "find /demo.host/docs -name '*.pdf'",
+		"/demo.host/sample.mcp/bin/search --help",
+		`echo '{"query":"Router"}' | /demo.host/sample.mcp/bin/search | jq '.results[].name' | sort | uniq`,
+		"cat /demo.host/docs/scan.pdf",
+		"cat /demo.host/docs/scan.pdf --pages 1 --format text",
+		"cat /demo.host/docs/scan.pdf --pages 2",
+		`echo '{"pages":[2],"format":"image"}' | cat /demo.host/docs/scan.pdf`,
+		"cat /demo.host/docs/scan.pdf --pages 2 --format image",
+	} {
+		r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "minsh", Arguments: object{"command": line}})
+		if err != nil {
+			t.Fatal(line, err)
+		}
+		if r.IsError {
+			t.Fatal(line, show(r))
+		}
+		if strings.Contains(line, "scan.pdf") {
+			metadata, ok := r.StructuredContent.(map[string]any)
+			if !ok || metadata["page_count"] != float64(2) {
+				t.Fatal(line, "missing or wrong document page count")
+			}
+		}
+		if strings.Contains(line, "image") {
+			if len(r.Content) != 1 {
+				t.Fatal(line, "expected exactly one image")
+			}
+			img, ok := r.Content[0].(*mcp.ImageContent)
+			if !ok || img.MIMEType != "image/png" {
+				t.Fatal(line, "invalid image")
+			}
+			page, err := png.Decode(bytes.NewReader(img.Data))
+			if err != nil || page.Bounds().Dx() != 512 || page.Bounds().Dy() != 1024 {
+				t.Fatal(line, "invalid scan dimensions or PNG", err)
+			}
+			for y := range page.Bounds().Dy() {
+				for x := range page.Bounds().Dx() {
+					r, g, b, a := page.At(x, y).RGBA()
+					if r != 65535 || g != 0 || b != 0 || a != 65535 {
+						t.Fatalf("expected opaque red at (%d,%d), got %d,%d,%d,%d", x, y, r, g, b, a)
+					}
+				}
+			}
+		}
+	}
+}

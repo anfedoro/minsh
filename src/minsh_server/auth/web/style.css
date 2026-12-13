@@ -1,0 +1,74 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #172f32;
+  background: #f5f7f6;
+  --accent: #006755;
+  --line: #d7e1df;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, ul { margin: 0 }
+[hidden] { display: none !important }
+.wrap { width: min(840px, 92%); margin: auto }
+header { background: #122e31; color: white }
+.bar, strong, .endpoint, nav, form, li, .heading { display: flex; align-items: center; gap: .75rem }
+.bar { height: 72px }
+.bar span { border-left: 1px solid #688183; padding-left: 1rem; color: #d7e6e3; font-size: .9rem }
+strong { letter-spacing: .12em; font-size: 1.15rem }
+b { background: #8fe6c3; color: #143033; padding: 5px 6px; border-radius: 7px; font: bold 19px monospace }
+main { padding: 3rem 0 }
+h1 { font-size: 2rem; letter-spacing: -.04em }
+h2 { font-size: 1.2rem; letter-spacing: -.02em }
+h3 { font-size: 1rem }
+p, small { color: #506568; margin: .4rem 0 1.2rem }
+p, li, code, h3 { overflow-wrap: anywhere }
+button, input { font: inherit; border: 1px solid transparent; border-radius: 7px; padding: .65rem 1rem }
+input { background: white; border-color: #abbebb; min-width: 0; flex: 1 }
+button { cursor: pointer; color: white; background: var(--accent); font-weight: 600; font-size: .92rem }
+button:hover { filter: brightness(.9) }
+button:focus-visible, input:focus { outline: 3px solid #52b79f; outline-offset: 2px }
+button:disabled { opacity: .6; cursor: wait }
+.quiet, .danger { background: transparent; color: var(--accent); border-color: var(--line); padding: .42rem .8rem }
+.danger { color: #a42e31 }
+#logout { margin-left: auto; color: white; border-color: #67817e }
+#gate, #dashboard section { padding: 2.2rem; border: 1px solid var(--line); border-radius: 14px; background: white; box-shadow: 0 4px 12px #16343606 }
+#gate { max-width: 430px; margin: 6vh auto }
+svg { color: var(--accent); margin-bottom: 1rem }
+#login { display: grid }
+label { font-weight: 600; font-size: .9rem }
+label input { display: block; margin-top: .5rem; width: 100%; font-weight: normal }
+.endpoint { flex-wrap: wrap; margin: .6rem 0 1.8rem; color: #506568; font-size: .9rem }
+code { font: .9rem monospace; color: #153336 }
+nav { gap: 1.4rem; margin-bottom: 1rem }
+nav button { background: none; color: #526866; border-radius: 0; padding: .65rem .15rem }
+nav button[aria-current] { color: var(--accent); border-bottom: 3px solid }
+.heading, form ~ h2, #security h2:not(:first-child) { margin-top: 2.5rem }
+#backup-name { display: inline; overflow-wrap: anywhere }
+.heading, li { justify-content: space-between }
+ul { padding: 0; margin-top: 1rem }
+li { padding: 1rem 0; border-top: 1px solid var(--line) }
+li div { min-width: 0; font-weight: 600 }
+small { display: block; margin: .2rem 0 0; font-weight: 400 }
+#notice, #issued, #review { padding: 1.1rem; background: #e4f6ed; border-radius: 8px; margin: 1rem 0 }
+#notice { position: sticky; top: .5rem; z-index: 1 }
+#notice.error { background: #fce8e7; color: #962224 }
+#secret { display: block; user-select: all; background: white; padding: 1rem; margin-bottom: 1rem }
+@media (max-width: 560px) {
+  main { padding: 1.6rem 0 }
+  .bar span { display: none }
+  #dashboard section, #gate { padding: 1.3rem }
+  form { display: grid }
+  nav { gap: 1rem }
+  button { min-height: 44px }
+}
+#create, #key-list form { flex-wrap: wrap }
+.grants { flex: 1 1 100%; margin: .5rem 0; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 8px; min-width: 0; font-size: .9rem; font-weight: 400 }
+.grants legend { font-weight: 600 }
+.unassigned legend, #issued-access.unassigned { color: #854500; font-weight: 600 }
+.grants label { display: flex; align-items: baseline; gap: .5rem; padding: .3rem 0; overflow-wrap: anywhere }
+.grants input { width: auto; flex: none; accent-color: var(--accent) }
+#key-list li { align-items: flex-start }
+#key-list li div { flex: 1 }
+@media (max-width: 560px) {
+  #key-list li { display: grid; grid-template-columns: minmax(0, 1fr) }
+  #key-list button { width: 100% }
+}

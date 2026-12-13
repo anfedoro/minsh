@@ -1,0 +1,29 @@
+[Unit]
+Description=MINSH Server
+After=network.target
+
+[Service]
+Type=simple
+User=minsh
+Group=minsh
+WorkingDirectory=/var/lib/minsh
+StateDirectory=minsh
+StateDirectoryMode=0700
+EnvironmentFile=/etc/minsh/server.env
+ExecStart=/opt/minsh/.venv/bin/minsh-server start
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

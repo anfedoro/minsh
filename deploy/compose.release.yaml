@@ -1,0 +1,36 @@
+x-server: &server
+  image: "@IMAGE@"
+  user: "10001:10001"
+  pull_policy: never
+  environment:
+    MINSH_PUBLIC_BASE_URL: ${MINSH_PUBLIC_BASE_URL:?Set MINSH_PUBLIC_BASE_URL in .env}
+    MINSH_MAX_DEVICE_IN_FLIGHT:
+    MINSH_REQUEST_EXECUTION_TIMEOUT_SECONDS:
+  volumes:
+    - state:/var/lib/minsh
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777,noexec,nosuid,nodev
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+
+services:
+  server:
+    <<: *server
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${MINSH_BIND_ADDRESS:-127.0.0.1}:${MINSH_PORT:-3600}:3600"
+  admin:
+    <<: *server
+    profiles: [admin]
+    logging:
+      driver: none
+    healthcheck:
+      disable: true
+    network_mode: none
+    command: ["--help"]
+
+volumes:
+  state:

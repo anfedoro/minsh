@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MINSH · Owner console</title>
+  <link rel="stylesheet" href="/admin/style.css">
+  <script defer src="/admin/app.js"></script>
+</head>
+<body>
+  <header><div class="wrap bar">
+    <strong><b aria-hidden="true">&gt;_</b> MINSH</strong>
+    <span>Owner console</span>
+    <button id="logout" class="quiet" hidden>Sign out</button>
+  </div></header>
+  <main class="wrap">
+    <noscript>Enable JavaScript to sign in with a passkey.</noscript>
+    <div id="notice" role="status" hidden></div>
+    <section id="gate" hidden>
+      <svg viewBox="0 0 48 48" width="46" height="46" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="18" cy="12" r="7"/><path d="M4 37v-3a14 12 0 0 1 19-11M4 37h19"/>
+        <circle cx="35" cy="24" r="7"/><path d="M35 31v12m0-4h5m-5-4h3"/>
+      </svg>
+      <h1 id="title"></h1><p id="description"></p>
+      <form id="login">
+        <label id="name" hidden>Passkey name<input name="label" value="Main passkey" maxlength="80" required></label>
+        <button id="signin">Sign in with passkey</button>
+      </form>
+    </section>
+    <div id="dashboard" hidden>
+      <h1>Access</h1>
+      <div class="endpoint">MCP endpoint <code id="endpoint"></code> <button class="quiet" id="copy">Copy URL</button></div>
+      <nav aria-label="Manage access">
+        <button data-section="hosts">Hosts</button>
+        <button data-section="keys">API keys</button>
+        <button data-section="security">Passkeys</button>
+      </nav>
+      <section id="hosts">
+        <h2>Connect a host</h2>
+        <p>Enter the eight-digit code shown by the client on your machine.</p>
+        <form id="pair">
+          <input aria-label="Host code" name="code" placeholder="0000-0000" inputmode="numeric" pattern="[0-9]{4}-?[0-9]{4}" required>
+          <button>Review host</button>
+        </form>
+        <div id="review" hidden>
+          <h3 id="host-name"></h3><p id="host-info"></p>
+          <p>Check this name and code against your client before approving.</p>
+          <button id="approve">Authorize host</button> <button class="quiet" id="cancel">Cancel</button>
+        </div>
+        <div class="heading"><h2>Hosts</h2><button class="quiet" id="refresh">Refresh</button></div>
+        <ul id="host-list"></ul>
+      </section>
+      <section id="keys" hidden>
+        <h2>Create an API key</h2>
+        <p>Use a separate key for each chat. Select the hosts this key can use. An empty selection grants no access.</p>
+        <form id="create">
+          <input aria-label="Key name" name="label" maxlength="80" placeholder="Integration name" required>
+          <fieldset class="grants" id="new-grants"></fieldset>
+          <button id="create-key">Create key without host access</button>
+        </form>
+        <div id="issued" hidden>
+          <h3>Copy this key now</h3>
+          <p id="issued-access" role="status"></p>
+          <p>It will only be shown once. Paste it into your chat’s bearer token field.</p>
+          <code id="secret"></code>
+          <button id="copy-key">Copy key</button> <button class="quiet" id="done">Done</button>
+        </div>
+        <h2>Active keys</h2><ul id="key-list"></ul>
+      </section>
+      <section id="security" hidden>
+        <h2>Add a backup passkey</h2>
+        <div id="confirm-backup">
+          <p>Step 1 of 2. Name the new passkey, then sign in with a passkey you already use for MINSH.</p>
+          <form id="backup">
+            <input aria-label="New passkey name" name="label" maxlength="80" placeholder="New passkey name" required>
+            <button>Confirm current passkey</button>
+          </form>
+        </div>
+        <div id="register-backup" hidden>
+          <p role="status">Step 2 of 2. Owner verified. Create <strong id="backup-name"></strong> on your new device. For a hardware key, choose Security Key in the next prompt.</p>
+          <button id="save-backup">Create new passkey</button>
+          <button id="cancel-backup" class="quiet">Cancel</button>
+        </div>
+        <h2>Sign-in methods</h2><ul id="passkey-list"></ul>
+        <p>Lost access? Use the server console and your offline recovery passphrase. By default this also revokes all host connections and API keys.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

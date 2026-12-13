@@ -1,0 +1,38 @@
+[project]
+name = "minsh-server"
+version = "0.1.0"
+description = "Self-hosted MCP gateway with a local owner console"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "MINSH contributors" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "mcp>=1.26,<2",
+    "python-dotenv>=1,<2",
+    "uvicorn[standard]>=0.34,<1",
+    "aiosqlite>=0.20,<1",
+    "cryptography>=50,<51",
+    "webauthn>=2.7,<3",
+]
+
+[project.scripts]
+minsh-server = "minsh_server.main:main"
+
+[build-system]
+requires = ["uv_build>=0.12.1,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff.per-file-target-version]
+"deploy/inspect-openwebui.py" = "py310"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27,<1",
+    "cbor2>=5.6,<6",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+]

@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!README.md
+!LICENSE
+!NOTICE
+!pyproject.toml
+!uv.lock
+!src/
+!src/minsh_server/
+!src/minsh_server/**
+**/__pycache__
+**/*.pyc

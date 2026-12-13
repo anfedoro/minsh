@@ -1,0 +1,16 @@
+workspace = "~/projects"
+temporary_access = true
+
+[policy]
+default = "deny"
+
+[policy.tools]
+"image.read" = "allow"
+"pdf.info" = "allow"
+"pdf.read_pages" = "allow"
+"fs.read" = "allow"
+"fs.list" = "allow"
+"search.text" = "allow"
+"fs.write" = "ask"
+"fs.apply_edit" = "ask"
+"proc.run" = "deny"

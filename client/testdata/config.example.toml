@@ -1,0 +1,29 @@
+protocol_version = 3
+max_bundle_messages = 32
+max_bundle_bytes = 262144
+
+[server]
+endpoint = "https://mux.example.test/"
+
+[device]
+name = "devhost"
+description = "Development host"
+
+[supervisor]
+enabled = true
+policy_file = "policies/supervisor.toml"
+
+[supervisor.profiles]
+# This optional file is only needed when the research profile is selected.
+research = "policies/research.toml"
+
+[[services]]
+id = "echo"
+name = "Echo service"
+command = ["/usr/bin/echo", "ready"]
+env = { MODE = "test", EMPTY = "" }
+
+[[services]]
+local_id = "alternate"
+name = "Alternate service"
+command = ["/usr/bin/true"]

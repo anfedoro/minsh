@@ -1,0 +1,300 @@
+"""Same-origin owner console, independent of MCP and tunnel credentials."""
+
+import json
+import re
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+
+from minsh_server.limits import EnrollmentRateLimiter
+from minsh_server.storage import _digest, _now
+
+from .owner import OwnerStore, one, rows
+from .passkeys import Passkeys
+
+HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+}
+
+
+async def payload(request, origin):
+    # A custom header and exact Origin are mandatory, including for sign-in.
+    if (
+        request.headers.get("origin") != origin
+        or request.headers.get("x-minsh") != "1"
+        or request.headers.get("content-type") != "application/json"
+    ):
+        raise HTTPException(403, "Use the configured MINSH origin.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 65536:
+            raise HTTPException(413, "Request too large.")
+        body.extend(chunk)
+    try:
+        data = json.loads(body)
+        if isinstance(data, dict):
+            return data
+    except ValueError, RecursionError:
+        pass
+    raise HTTPException(400, "Invalid request.")
+
+
+def field(data, name, limit=2048):
+    value = data.get(name, "")
+    if not isinstance(value, str) or len(value) > limit or not value.isprintable():
+        raise HTTPException(400, "Invalid field.")
+    return value.strip()
+
+
+def label(data):
+    value = field(data, "label", 80)
+    if not value:
+        raise HTTPException(400, "Enter a name.")
+    return value
+
+
+def mount_admin(
+    app: FastAPI, owners: OwnerStore, devices, keys, waiter, limiter, invalidate
+):
+    ceremonies = Passkeys(owners)
+    login_limit = EnrollmentRateLimiter()
+    assets = Path(__file__).with_name("web")
+
+    @app.get("/device", include_in_schema=False)
+    @app.get("/account/api-keys", include_in_schema=False)
+    async def redirect(request: Request):
+        section = "hosts" if request.url.path == "/device" else "keys"
+        return RedirectResponse(f"/admin?section={section}", 303, headers=HEADERS)
+
+    @app.get("/admin", include_in_schema=False)
+    async def admin_page():
+        return HTMLResponse((assets / "index.html").read_text(), headers=HEADERS)
+
+    @app.get("/admin/app.js", include_in_schema=False)
+    async def javascript():
+        return Response(
+            (assets / "app.js").read_text(),
+            media_type="text/javascript",
+            headers=HEADERS,
+        )
+
+    @app.get("/admin/style.css", include_in_schema=False)
+    async def styles():
+        return Response(
+            (assets / "style.css").read_text(), media_type="text/css", headers=HEADERS
+        )
+
+    @app.get("/admin/state", include_in_schema=False)
+    async def state(request: Request):
+        async with owners.transaction(write=False) as db:
+            session = await owners.session(db, request.cookies.get(owners.cookie, ""))
+            if not session:
+                mode = (await one(db, "SELECT state FROM minsh_owner"))[0]
+                return JSONResponse(
+                    {"mode": "login" if mode == "active" else "locked"}, headers=HEADERS
+                )
+            principal = session[0]
+            hosts = await rows(
+                db,
+                """SELECT connector_id AS id, device_name AS name, alias, device_description AS description,
+                                  status, runtime_status AS runtime FROM connectors JOIN tunnels USING(connector_id)
+                                  LEFT JOIN minsh_aliases USING(connector_id)
+                                  WHERE owner_principal_id=? ORDER BY device_name""",
+                (principal,),
+            )
+            passkeys = await rows(
+                db, "SELECT id, label, created FROM passkeys ORDER BY created"
+            )
+            api_keys = await rows(
+                db,
+                """SELECT key_id AS id,label,created_at AS created,last_used_at AS used
+                                      FROM minsh_auth_keys WHERE principal_id=? AND revoked_at IS NULL
+                                      ORDER BY created_at DESC""",
+                (principal,),
+            )
+            grants = await rows(
+                db,
+                """SELECT key_id, connector_id FROM minsh_host_grants
+                JOIN minsh_auth_keys USING(key_id) WHERE principal_id=? AND revoked_at IS NULL""",
+                (principal,),
+            )
+            usage = await rows(
+                db,
+                """SELECT connector_id, outcome, SUM(calls) AS calls FROM minsh_counts
+                JOIN connectors USING(connector_id) WHERE owner_principal_id=? AND day>=date('now','-6 days')
+                GROUP BY connector_id,outcome""",
+                (principal,),
+            )
+            return JSONResponse(
+                {
+                    "mode": "admin",
+                    "endpoint": owners.origin + "/",
+                    "hosts": [
+                        dict(
+                            h,
+                            usage={
+                                u["outcome"]: u["calls"]
+                                for u in usage
+                                if u["connector_id"] == h["id"]
+                            },
+                        )
+                        for h in hosts
+                    ],
+                    "passkeys": list(map(dict, passkeys)),
+                    "keys": [
+                        dict(
+                            k,
+                            hosts=[
+                                g["connector_id"]
+                                for g in grants
+                                if g["key_id"] == k["id"]
+                            ],
+                        )
+                        for k in api_keys
+                    ],
+                },
+                headers=HEADERS,
+            )
+
+    @app.post("/admin/{action}", include_in_schema=False)
+    async def change(action: str, request: Request):
+        data = await payload(request, owners.origin)
+        cookie = request.cookies.get(owners.cookie, "")
+        link = field(data, "link")
+        target = field(data, "id")
+        if action == "begin":
+            purpose = field(data, "purpose")
+            if purpose == "login" and not login_limit.allow_enrollment(
+                request.client.host if request.client else "unknown"
+            ):
+                raise HTTPException(429, "Too many attempts. Try again later.")
+            if purpose not in ("login", "setup", "add", "remove"):
+                raise HTTPException(400, "Invalid action.")
+            if purpose in ("setup", "add"):
+                target = label(data)
+            async with owners.transaction(write=False) as db:
+                options = await ceremonies.begin(db, purpose, cookie, link, target)
+            return JSONResponse(options, headers=HEADERS)
+        if action == "finish":
+            credential = data.get("credential")
+            if not isinstance(credential, dict):
+                raise HTTPException(400, "Missing credential.")
+            async with owners.transaction() as db:
+                output, raw = await ceremonies.finish(
+                    db, field(data, "flow"), cookie, credential, link
+                )
+            response = JSONResponse(output, headers=HEADERS)
+            if raw:
+                response.set_cookie(
+                    owners.cookie,
+                    raw,
+                    max_age=43200,
+                    secure=owners.secure,
+                    httponly=True,
+                    samesite="strict",
+                    path="/",
+                )
+            return response
+
+        output = {"ok": True}
+        async with owners.transaction() as db:
+            session = await owners.session(db, cookie)
+            if not session:
+                raise HTTPException(401, "Please sign in again.")
+            principal = session[0]
+            if action == "logout":
+                await db.execute(
+                    "DELETE FROM admin_sessions WHERE digest=?", (_digest(cookie),)
+                )
+            elif action in ("create-key", "grant-hosts"):
+                selected = data.get("hosts", [])
+                if not isinstance(selected, list) or not all(
+                    isinstance(item, str) for item in selected
+                ):
+                    raise HTTPException(400, "Invalid host selection.")
+                if action == "create-key":
+                    key, raw = await keys.create_in(db, principal, label(data))
+                    target = key.key_id
+                    output = {"key": raw}
+                elif not await one(
+                    db,
+                    "SELECT 1 FROM minsh_auth_keys WHERE key_id=? AND principal_id=? AND revoked_at IS NULL",
+                    (target, principal),
+                ):
+                    raise HTTPException(404, "Key not found.")
+                authorized = await rows(
+                    db,
+                    """SELECT connector_id FROM connectors JOIN tunnels USING(connector_id)
+                    WHERE owner_principal_id=? AND status='ACTIVE'""",
+                    (principal,),
+                )
+                if not set(selected).issubset({r["connector_id"] for r in authorized}):
+                    raise HTTPException(400, "Unknown or revoked host.")
+                existing = await rows(
+                    db,
+                    "SELECT connector_id FROM minsh_host_grants WHERE key_id=?",
+                    (target,),
+                )
+                previous = {r["connector_id"] for r in existing}
+                for host in previous - set(selected):
+                    await db.execute(
+                        "DELETE FROM minsh_host_grants WHERE key_id=? AND connector_id=?",
+                        (target, host),
+                    )
+                for host in set(selected) - previous:
+                    await db.execute(
+                        "INSERT INTO minsh_host_grants(key_id,connector_id,grant_id) VALUES(?,?,hex(randomblob(16)))",
+                        (target, host),
+                    )
+            elif action == "revoke-key":
+                if not await keys.revoke_in(db, principal, target):
+                    raise HTTPException(404, "Key not found.")
+            elif action == "revoke-host":
+                revoked = await owners.revoke_hosts(db, principal, target)
+                if not revoked:
+                    raise HTTPException(404, "Host not found.")
+            elif action in ("preview", "approve"):
+                source = request.client.host if request.client else "unknown"
+                if not limiter.allow_user_code(
+                    source
+                ) or not limiter.allow_user_code_principal(principal):
+                    raise HTTPException(429, "Too many attempts. Try again later.")
+                code = field(data, "code", 9).replace("-", "")
+                if not re.fullmatch("[0-9]{8}", code):
+                    raise HTTPException(400, "Invalid or expired code.")
+                if action == "preview":
+                    pending = await one(
+                        db,
+                        """SELECT e.enrollment_id AS id, COALESCE(c.device_name, e.device_name) AS name,
+                        COALESCE(c.device_description, e.device_description) AS description, e.mode
+                        FROM enrollments e LEFT JOIN connectors c ON e.target_connector_id=c.connector_id
+                        WHERE e.user_code_digest=? AND e.status='PENDING_AUTH' AND e.expires_at>?
+                        AND (e.mode='NEW' OR c.owner_principal_id=?)""",
+                        (_digest(code), _now().isoformat(), principal),
+                    )
+                    if pending is None:
+                        raise HTTPException(400, "Invalid or expired code.")
+                    output = dict(pending)
+                else:
+                    approved = await devices.authorize_in(db, code, principal, target)
+                    if approved is None:
+                        raise HTTPException(400, "Invalid or expired code.")
+            else:
+                raise HTTPException(404, "Unknown operation.")
+        if action == "approve":
+            await waiter.notify(approved.enrollment_id)
+        if action == "revoke-host":
+            for tunnel, generation, _ in revoked:
+                await invalidate(tunnel, generation)
+                await owners.acknowledge(tunnel, generation)
+        response = JSONResponse(output, headers=HEADERS)
+        if action == "logout":
+            response.delete_cookie(
+                owners.cookie, secure=owners.secure, httponly=True, samesite="strict"
+            )
+        return response

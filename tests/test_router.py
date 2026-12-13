@@ -1,0 +1,223 @@
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from minsh_server import router
+from minsh_server.config import Settings
+from minsh_server.main import create_app
+from minsh_server.router import route
+from tests.router_support import Grants, Socket
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    json.loads((Path(__file__).parents[1] / "client/testdata/routes.json").read_text()),
+)
+def test_shared_routes(line, expected):
+    if expected is None:
+        with pytest.raises(ValueError):
+            route(line)
+    else:
+        assert route(line) == expected
+
+
+def test_production_excludes_old_transports(tmp_path):
+    app = create_app(Settings(database_path=str(tmp_path / "pilot.db")))
+    paths = {r.path for r in app.routes}
+    assert "/v1/tunnels/{tunnel_id}/ws" in paths
+    for op in ["catalog", "poll", "response"]:
+        assert "/v1/tunnels/{tunnel_id}/" + op not in paths
+
+
+@pytest.mark.asyncio
+async def test_root_listing_includes_current_status_and_grants(monkeypatch):
+    principal = SimpleNamespace(key_id="one")
+    monkeypatch.setattr(router, "current_principal", lambda: principal)
+    keys = Grants()
+    gateway = router.Router(keys, Settings(), {})
+    listing = await gateway.invoke("ls -l /")
+    assert listing.content[0].text.splitlines() == [
+        "documentation read /AGENTS.md # MINSH shell guide",
+        "host list /dev.host/ (offline) # Development host",
+    ]
+    assert listing.structuredContent["entries"][1]["online"] is False
+    keys.active = False
+    private = await gateway.invoke("tree /")
+    assert private.content[0].text == "/AGENTS.md # MINSH shell guide"
+    assert len(private.structuredContent["entries"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_live_cache_revocation_and_late_message(monkeypatch, caplog):
+    principal = SimpleNamespace(key_id="one")
+    monkeypatch.setattr(router, "current_principal", lambda: principal)
+    keys = Grants()
+    active = {}
+    gateway = router.Router(keys, Settings(max_device_in_flight=1), active)
+    device = SimpleNamespace(id="link", connector_id="device", credential_generation=1)
+    command = "ls /dev.host"
+
+    async def connect():
+        socket = Socket()
+        active["link"] = SimpleNamespace(websocket=socket)
+        serving = asyncio.create_task(
+            gateway.serve(socket, device, SimpleNamespace(name="dev"))
+        )
+        assert (await socket.receive())["type"] == "ready"
+        return socket, serving
+
+    async def request(socket, tag=""):
+        task = asyncio.create_task(gateway.invoke(command))
+        msg = await socket.receive()
+        assert msg["tag"] == tag
+        return task, msg["id"]
+
+    def reply(socket, id, answer):
+        socket.incoming.put_nowait(
+            {
+                "id": id,
+                "type": "result",
+                "tag": "a" * 64,
+                "result": {"content": [{"type": "text", "text": answer}]},
+            }
+        )
+
+    a, old = await connect()
+    task, id = await request(a)
+    reply(a, id, "v1")
+    assert (await task).content[0].text == "v1"
+    task, id = await request(a, "a" * 64)
+    assert (await gateway.invoke(command)).isError
+    a.incoming.put_nowait({"type": "unchanged", "id": id, "tag": "a" * 64})
+    assert (await task).content[0].text == "v1"
+    principal.key_id = "two"
+    task, id = await request(a)
+    keys.active = False
+    reply(a, id, "SECRET_SENTINEL")
+    assert (await task).isError
+    assert keys.counts[-1] == ("device", "denied")
+    keys.active = True
+    principal.key_id = "one"
+    task, id = await request(a, "a" * 64)
+    b, new = await connect()
+    assert (await task).isError
+    reply(a, id, "SECRET_SENTINEL")
+    await asyncio.wait_for(old, 2)
+    task, id = await request(b)
+    reply(b, id, "v2")
+    assert (await task).content[0].text == "v2"
+    b.incoming.put_nowait({"type": "invalidate", "version": "b" * 64})
+    for _ in range(50):
+        if not gateway.channels["link"].metadata:
+            break
+        await asyncio.sleep(0.01)
+    assert not gateway.channels["link"].metadata
+    b.incoming.put_nowait(None)
+    await asyncio.wait_for(new, 2)
+    assert (await gateway.invoke(command)).isError
+    assert "SECRET_SENTINEL" not in caplog.text
+    assert command not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_alias_collision_and_pre_grant_migration(tmp_path):
+    import sqlite3
+
+    from minsh_server.storage import ApiKeyStore, DeviceStore
+
+    path = str(tmp_path / "pilot.db")
+    store = ApiKeyStore(path)
+    await DeviceStore(path).initialize()
+    await store.initialize()
+    meta, raw = await store.create("owner", "original")
+    principal = await store.authenticate(raw)
+    assert principal.key_id == meta.key_id
+    assert await store.routes(principal) == {}
+    first = await store.assign_alias("one", "devhost")
+    second = await store.assign_alias("two", "devhost")
+    assert first == "devhost.host" and second != first
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE minsh_host_grants DROP COLUMN grant_id")
+        db.execute("INSERT INTO minsh_host_grants VALUES(?,?)", (meta.key_id, "one"))
+    await store.initialize()
+    with sqlite3.connect(path) as db:
+        grant = db.execute("SELECT grant_id FROM minsh_host_grants").fetchone()[0]
+        assert grant
+    await store.initialize()
+    assert await store.authenticate(raw) == principal
+    assert await store.assign_alias("two", "renamed") == second
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT grant_id FROM minsh_host_grants").fetchall() == [
+            (grant,)
+        ]
+
+
+@pytest.mark.asyncio
+async def test_grep_usage_before_routing(monkeypatch):
+    monkeypatch.setattr(
+        router, "current_principal", lambda: SimpleNamespace(key_id="one")
+    )
+    gateway = router.Router(Grants(), Settings(), {})
+    for line in (
+        "grep -rEn '^private.*value' /dev.host/docs",
+        "nohup grep -E -n '^private' /dev.host/docs",
+        "grep private /dev.host/docs",
+    ):
+        result = await gateway.invoke(line)
+        assert result.isError
+        hint = result.content[0].text
+        assert "grep -E /NAME.host/docs" in hint and "line numbers" in hint
+        assert "private" not in hint and "dev.host" not in hint
+
+
+@pytest.mark.asyncio
+async def test_os_path_hint_does_not_repeat_service_output(monkeypatch):
+    monkeypatch.setattr(
+        router, "current_principal", lambda: SimpleNamespace(key_id="one")
+    )
+    gateway = router.Router(Grants(), Settings(), {})
+    for line in (
+        "ls /home/private",
+        "grep /home/private 'pattern'",
+        "find /home/private",
+    ):
+        result = await gateway.invoke(line)
+        assert result.isError
+        hint = result.content[0].text
+        assert "ls /NAME.host/" in hint and "OS paths" in hint
+        assert "private" not in hint and "pattern" not in hint
+
+
+@pytest.mark.asyncio
+async def test_builtin_help_needs_no_host_and_matches_embedded_copy(monkeypatch):
+    root = Path(__file__).parents[1]
+    assert (root / "client/stdio/shell/shell_help.json").read_bytes() == (
+        root / "src/minsh_server/shell_help.json"
+    ).read_bytes()
+    monkeypatch.setattr(
+        router, "current_principal", lambda: SimpleNamespace(key_id="one")
+    )
+    gateway = router.Router(Grants(), Settings(), {})
+    for topic, body in router.TOPICS.items():
+        if topic == "guide":
+            continue
+        for line in (f"help {topic}", f"{topic} --help"):
+            result = await gateway.invoke(line)
+            assert not result.isError and result.content[0].text == body
+    for line in (
+        "help cat | wc -l",
+        "help unknown",
+        "help cat /dev.host",
+        "nohup cat --help",
+    ):
+        assert (await gateway.invoke(line)).isError
+    denied = await gateway.invoke("/dev.host/sample.mcp/bin/search --pattern private$")
+    assert denied.isError and "single quotes" in denied.content[0].text
+    assert "private" not in denied.content[0].text
+    monkeypatch.setattr(
+        router, "current_principal", lambda: SimpleNamespace(key_id=None)
+    )
+    assert (await gateway.invoke("help")).isError

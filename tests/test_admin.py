@@ -1,0 +1,346 @@
+"""Owner setup, recovery and access revocation with isolated SQLite databases."""
+
+import asyncio
+import sqlite3
+from contextlib import asynccontextmanager
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from minsh_server.auth.owner import OwnerError, OwnerStore
+from minsh_server.config import Settings
+from minsh_server.main import create_app
+from minsh_server.models import DeviceMetadata
+from minsh_server.storage import ApiKeyStore, DeviceStore
+from tests.enrollment_support import create_new_enrollment
+from tests.owner_support import (
+    HEADERS,
+    ORIGIN,
+    Authenticator,
+    approve,
+    finish,
+    post,
+    setup,
+)
+
+
+@asynccontextmanager
+async def console(path):
+    app = create_app(Settings(database_path=path))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN
+        ) as client,
+    ):
+        yield client, OwnerStore(path, ORIGIN)
+
+
+async def start(client, purpose="login", **data):
+    response = await post(client, "begin", purpose=purpose, **data)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def state(client):
+    return (await client.get("/admin/state")).json()
+
+
+@pytest.mark.asyncio
+async def test_first_owner_atomic_single_use_and_restart(tmp_path):
+    path = str(tmp_path / "db")
+    async with console(path) as (client, store):
+        assert await state(client) == {"mode": "locked"}
+        url, phrase = await store.bootstrap()
+        link = url.split("#")[1]
+        assert link not in (await client.get("/admin")).text
+        with pytest.raises(OwnerError):
+            await store.bootstrap()
+        new = (await store.issue_link("setup", phrase)).split("#")[1]
+        assert (
+            await post(client, "begin", purpose="setup", link=link, label="Old")
+        ).status_code == 403
+        flows = [await start(client, "setup", link=new, label="Main") for _ in range(2)]
+        keys = [Authenticator(), Authenticator()]
+        results = await asyncio.gather(
+            *(finish(client, key, flow, new) for key, flow in zip(keys, flows))
+        )
+        assert sorted(r.status_code for r in results) == [200, 403]
+        assert len((await state(client))["passkeys"]) == 1
+        assert (
+            await post(client, "begin", purpose="setup", label="Replay", link=new)
+        ).status_code == 403
+        winner = keys[[r.status_code for r in results].index(200)]
+    async with console(path) as (client, store):
+        with pytest.raises(OwnerError):
+            await store.issue_link("setup", phrase)
+        assert await state(client) == {"mode": "login"}
+        assert (await finish(client, winner, await start(client))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_origin_user_verification_and_session_revocation(tmp_path):
+    path = str(tmp_path / "db")
+    async with console(path) as (client, store):
+        key = await setup(client, path)
+        old = client.cookies[store.cookie]
+        assert (await client.post("/admin/logout", json={})).status_code == 403
+        assert (
+            await client.post(
+                "/admin/logout",
+                json={},
+                headers={**HEADERS, "Origin": "https://other.example"},
+            )
+        ).status_code == 403
+        assert (await post(client, "logout")).status_code == 200
+        client.cookies.set(store.cookie, old)
+        assert (await post(client, "create-key", label="Stale")).status_code == 401
+        client.cookies.clear()
+        for kwargs in ({"flags": 1}, {"origin": "https://other.example"}):
+            assert (
+                await finish(client, key, await start(client), **kwargs)
+            ).status_code == 403
+        flow = await start(client)
+        result = await finish(client, key, flow)
+        assert result.status_code == 200
+        assert "HttpOnly" in result.headers["set-cookie"]
+        assert "SameSite=strict" in result.headers["set-cookie"]
+        assert (await finish(client, key, flow)).status_code == 403
+        with sqlite3.connect(path) as db:
+            assert client.cookies[store.cookie] not in str(
+                db.execute("SELECT * FROM admin_sessions").fetchall()
+            )
+            db.execute("UPDATE admin_sessions SET expires=0")
+        assert (await post(client, "create-key", label="Expired")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_backup_requires_existing_key_and_last_key_is_protected(tmp_path):
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _):
+        key = await setup(client, path)
+        old = (await state(client))["passkeys"][0]["id"]
+        assert (
+            await post(client, "begin", purpose="register-backup")
+        ).status_code == 400
+        assert (
+            await finish(client, key, await start(client, "remove", id=old))
+        ).status_code == 409
+        confirmation = await start(client, "add", label="Backup")
+        assert confirmation["kind"] == "get"
+        step = await finish(client, key, confirmation)
+        assert step.status_code == 200 and step.json()["kind"] == "create"
+        assert len((await state(client))["passkeys"]) == 1
+        backup = Authenticator()
+        assert (await finish(client, backup, step.json())).status_code == 200
+        assert len((await state(client))["passkeys"]) == 2
+        assert (await finish(client, backup, step.json())).status_code == 403
+        assert (
+            await finish(client, backup, await start(client, "remove", id=old))
+        ).status_code == 200
+        await post(client, "logout")
+        assert (await finish(client, key, await start(client))).status_code == 403
+        assert (await finish(client, backup, await start(client))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_mcp_keys_are_independent_and_no_longer_offer_oauth(tmp_path):
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _):
+        for url in (
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-authorization-server",
+            "/auth/google/login",
+            "/auth/google/callback",
+            "/oauth/authorize",
+        ):
+            assert (await client.get(url)).status_code == 404
+        for url in ("/oauth/register", "/oauth/token"):
+            assert (await client.post(url)).status_code == 404
+        await setup(client, path)
+        for url in ("/", "/mcp"):
+            response = await client.post(
+                url, headers={"Authorization": "Bearer retired"}
+            )
+            assert (
+                response.status_code == 401
+                and response.headers["WWW-Authenticate"] == "Bearer"
+            )
+        a, b = [
+            (await post(client, "create-key", label=name)).json()["key"]
+            for name in ("Chat A", "Chat B")
+        ]
+        assert a not in (await client.get("/admin/state")).text
+        assert (await post(client, "revoke-key", id=a.split("_")[1])).status_code == 200
+        assert (
+            await client.get("/", headers={"Authorization": "Bearer " + a})
+        ).status_code == 401
+        assert await ApiKeyStore(path).authenticate(b)
+        await post(client, "logout")
+        client.headers["Authorization"] = "Bearer " + b
+        assert (await post(client, "create-key", label="Denied")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_host_revocation_removes_only_its_grants_and_cleans_old_snapshots(
+    tmp_path,
+):
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _):
+        auth = await setup(client, path)
+        store = DeviceStore(path)
+        hosts = []
+        for name in ("First", "Second"):
+            invite, _ = await create_new_enrollment(
+                store, device=DeviceMetadata(name=name)
+            )
+            await approve(client, invite.user_code)
+            host, _ = await store.issue_access_token(invite.device_code)
+            hosts.append(host.connector_id)
+        for label in ("One", "Two"):
+            assert (
+                await post(client, "create-key", label=label, hosts=hosts)
+            ).status_code == 200
+        assert all(set(k["hosts"]) == set(hosts) for k in (await state(client))["keys"])
+        assert (await post(client, "revoke-host", id=hosts[0])).status_code == 200
+        keys = (await state(client))["keys"]
+        assert len(keys) == 2 and all(k["hosts"] == hosts[1:] for k in keys)
+    # Simulate the row left by a previous version while the host was revoked.
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO minsh_host_grants(key_id,connector_id,grant_id) VALUES(?,?,?)",
+            (keys[0]["id"], hosts[0], "legacy"),
+        )
+    db.close()
+    async with console(path) as (client, _):
+        assert (await finish(client, auth, await start(client))).status_code == 200
+        fresh = (await state(client))["keys"]
+        assert len(fresh) == 2 and all(k["hosts"] == hosts[1:] for k in fresh)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["lost", "compromised"])
+async def test_recovery_survives_restart_and_revokes_correct_credentials(
+    tmp_path, reason
+):
+    path = str(tmp_path / "db")
+    async with console(path) as (client, store):
+        key = await setup(client, path)
+        raw = (await post(client, "create-key", label="Chat")).json()["key"]
+        devices = DeviceStore(path)
+        keys = ApiKeyStore(path)
+        principal = (await keys.authenticate(raw)).id
+        invite, _ = await create_new_enrollment(
+            devices, device=DeviceMetadata(name="Laptop")
+        )
+        preview = await post(client, "preview", code=invite.user_code)
+        assert preview.json()["name"] == "Laptop"
+        assert (
+            await post(client, "approve", id="wrong", code=invite.user_code)
+        ).status_code == 400
+        await approve(client, invite.user_code)
+        assert (await post(client, "preview", code=invite.user_code)).status_code == 400
+        host, token = await devices.issue_access_token(invite.device_code)
+        pending, _ = await create_new_enrollment(devices)
+        await approve(client, pending.user_code)
+        with pytest.raises(OwnerError):
+            await store.issue_link(reason, "wrong")
+        assert (await state(client))["mode"] == "admin"
+        assert await keys.authenticate(raw)
+        login = await start(client)
+        link = (await store.issue_link(reason, key.phrase)).split("#")[1]
+        assert (await post(client, "create-key", label="Stale")).status_code == 401
+        assert (await finish(client, key, login)).status_code == 403
+        assert bool(await keys.authenticate(raw)) == (reason == "lost")
+        assert bool(await devices.authenticate_tunnel(host.tunnel_id, token)) == (
+            reason == "lost"
+        )
+        assert bool(await devices.lookup_device_code(pending.device_code)) == (
+            reason == "lost"
+        )
+        with sqlite3.connect(path) as db:
+            assert link not in str(db.execute("SELECT * FROM minsh_owner").fetchall())
+            db.execute("UPDATE minsh_owner SET deadline=0")
+    async with console(path) as (client, store):
+        assert (await state(client))["mode"] == "locked"
+        assert (
+            await post(client, "begin", purpose="setup", label="Expired", link=link)
+        ).status_code == 403
+        assert (await post(client, "begin", purpose="login")).status_code == 403
+        link = (await store.issue_link(reason, key.phrase)).split("#")[1]
+        flow = await start(client, "setup", link=link, label="New")
+        assert (await finish(client, Authenticator(), flow, link)).status_code == 200
+        assert (await state(client))["hosts"][0]["id"] == host.connector_id
+        assert (await finish(client, key, await start(client))).status_code == 403
+        new = (await post(client, "create-key", label="Test")).json()["key"]
+        assert (await keys.authenticate(new)).id == principal
+
+
+@pytest.mark.asyncio
+async def test_legacy_database_requires_clean_installation(tmp_path):
+    path = str(tmp_path / "db")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE mux_metadata(key TEXT)")
+    with pytest.raises(OwnerError, match="Legacy"):
+        async with console(path):
+            pytest.fail("Legacy database accepted")
+    with sqlite3.connect(path) as db:
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='minsh_owner'"
+        ).fetchone()
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_revocation_closes_live_socket(tmp_path, recovery):
+    path = str(tmp_path / "db")
+    app = create_app(Settings(database_path=path))
+    owners = OwnerStore(path, ORIGIN)
+    devices = DeviceStore(path)
+    with TestClient(app, base_url=ORIGIN, headers=HEADERS) as client:
+        url, phrase = asyncio.run(owners.bootstrap())
+        link = url.split("#")[1]
+        step = client.post(
+            "/admin/begin", json={"link": link, "purpose": "setup", "label": "Owner"}
+        ).json()
+        credential = Authenticator().sign(step["options"])
+        assert (
+            client.post(
+                "/admin/finish",
+                json={"flow": step["flow"], "credential": credential, "link": link},
+            ).status_code
+            == 200
+        )
+        invite, _ = asyncio.run(create_new_enrollment(devices))
+        assert (
+            client.post(
+                "/admin/approve",
+                json={"code": invite.user_code, "id": invite.enrollment_id},
+            ).status_code
+            == 200
+        )
+        host, token = asyncio.run(devices.issue_access_token(invite.device_code))
+        url = f"/v1/tunnels/{host.tunnel_id}"
+        headers = {"Authorization": "Bearer " + token}
+        with client.websocket_connect(url + "/ws", headers=headers) as ws:
+            ws.send_json(
+                {
+                    "v": 3,
+                    "type": "hello",
+                    "device": {"name": "Laptop"},
+                    "client": {"name": "test", "version": "1"},
+                    "platform": {"system": "Linux", "machine": "x86_64"},
+                }
+            )
+            assert ws.receive_json()["type"] == "ready"
+            if recovery:
+                asyncio.run(owners.issue_link("compromised", phrase))
+            else:
+                assert (
+                    client.post(
+                        "/admin/revoke-host", json={"id": host.connector_id}
+                    ).status_code
+                    == 200
+                )
+            assert client.get(url, headers=headers).status_code == 401
+            assert ws.receive()["code"] == 4003

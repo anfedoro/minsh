@@ -1,0 +1,6 @@
+MINSH — Machine Intelligence Shell
+Copyright 2026 MINSH contributors
+
+The MINSH client includes third-party software. Run minsh --licenses
+or see client/cmd/minsh-client/licenses.txt for acknowledgements.
+Server dependencies retain their respective licenses.

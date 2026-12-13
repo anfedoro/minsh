@@ -1,0 +1,39 @@
+name: Verify MINSH
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check public file list
+        shell: bash
+        run: |
+          git ls-files -z | cmp - <(tr '\n' '\0' < deploy/source-files.txt)
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: client/go.mod
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          enable-cache: false
+      - name: Build from the public source manifest
+        env:
+          MINSH_DIST_DIR: dist/ci
+        run: ./deploy/build.sh
+      - name: Match source archive to the complete Git tree
+        run: |
+          uv run --no-project --python 3.14 python -B -m deploy.distribution \
+            check-source dist/ci --commit "$(git rev-parse --verify HEAD)"
+      - name: Rebuild, compare packages and run native tests
+        run: uv run --no-project --python 3.14 python -IB deploy/verify.py dist/ci
