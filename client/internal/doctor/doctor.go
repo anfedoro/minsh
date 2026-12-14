@@ -79,7 +79,7 @@ func Run(ctx context.Context, p paths.Paths, executable string, output io.Writer
 	}
 	if configErr == nil {
 		if runtime.GOOS == "windows" {
-			add("config permissions", errors.New("Windows ACL privacy is not inspected by this build"), "access is controlled by the inherited profile ACL", false)
+			add("config permissions", nil, "private Windows ACL", true)
 		} else if configInfo.Mode().Perm()&0077 == 0 && configInfo.Mode().Perm()&0400 != 0 {
 			add("config permissions", nil, fmt.Sprintf("mode %04o", configInfo.Mode().Perm()), true)
 		} else {

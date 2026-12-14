@@ -410,8 +410,8 @@ func validateText(name, value string, min, max int) error {
 // PrivateSnapshot reads a user-only regular configuration file.
 func PrivateSnapshot(name string) ([]byte, error) {
 	info, err := os.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 || fssecure.RejectSymlinkPath(name) != nil {
-		return nil, errors.New("expected a private, regular config file (0600, max 1 MiB)")
+	if err != nil || !info.Mode().IsRegular() || !fssecure.PrivateFile(name, info) || info.Size() > 1<<20 || fssecure.RejectSymlinkPath(name) != nil {
+		return nil, errors.New("expected a private, regular config file (private ACL or 0600, max 1 MiB)")
 	}
 	return os.ReadFile(name)
 }

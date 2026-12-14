@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 
@@ -126,7 +127,9 @@ func ValidatePrograms(mounts []model.Mount) error {
 			continue
 		}
 		info, err := os.Stat(m.Command[0])
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		if err != nil || !info.Mode().IsRegular() ||
+			(runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(m.Command[0]), ".exe")) ||
+			(runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0) {
 			return fmt.Errorf("mount %s: MCP program unavailable", m.Name)
 		}
 	}

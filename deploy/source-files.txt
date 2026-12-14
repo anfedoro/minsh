@@ -31,6 +31,9 @@ client/internal/enrollment/enrollment.go
 client/internal/enrollment/enrollment_test.go
 client/internal/fssecure/fssecure.go
 client/internal/fssecure/fssecure_test.go
+client/internal/fssecure/private_unix.go
+client/internal/fssecure/private_windows.go
+client/internal/fssecure/private_windows_test.go
 client/internal/fssecure/replace_unix.go
 client/internal/fssecure/replace_windows.go
 client/internal/identity/identity.go
@@ -106,6 +109,7 @@ client/stdio/internal/executor/process_unix.go
 client/stdio/internal/executor/process_windows.go
 client/stdio/internal/filesystem/direct_unix.go
 client/stdio/internal/filesystem/direct_unix_test.go
+client/stdio/internal/filesystem/direct_windows.go
 client/stdio/internal/filesystem/filesystem.go
 client/stdio/internal/filesystem/filesystem_test.go
 client/stdio/internal/filesystem/glob.go
@@ -160,8 +164,10 @@ client/stdio/shell/help.go
 client/stdio/shell/jobs.go
 client/stdio/shell/lock_other.go
 client/stdio/shell/lock_unix.go
+client/stdio/shell/lock_windows.go
 client/stdio/shell/options.go
 client/stdio/shell/parse.go
+client/stdio/shell/platform_test.go
 client/stdio/shell/search.go
 client/stdio/shell/search_test.go
 client/stdio/shell/shell_help.json
