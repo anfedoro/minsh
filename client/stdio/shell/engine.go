@@ -146,6 +146,9 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 	if c.op == "tree" && c.target == "/" {
 		c.op = "ls"
 	}
+	if c.reader != nil {
+		return e.prepareReader(c)
+	}
 	if c.op == "tool" {
 		if len(c.parts) != 4 || c.parts[2] != "bin" {
 			return nil, errors.New("invalid tool path. Use /NAME.host/SERVICE.mcp/bin/TOOL. Run help tool")
@@ -160,6 +163,16 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 	o, err := settings(c)
 	if err != nil {
 		return nil, err
+	}
+	if c.each != nil {
+		if len(c.parts) < 2 || o.cursor != "" || o.kind != "" && o.kind != "file" {
+			return nil, syntax
+		}
+		v := e.volumes[c.parts[1]]
+		if v == nil || v.fs == nil || !v.can("read") || c.each[0] == "grep" && !v.can("search") {
+			return nil, unavailable
+		}
+		o.kind = "file"
 	}
 	if (c.op == "grep" || c.op == "find") && o.cursor != "" {
 		if len(c.filters) != 0 {
@@ -220,7 +233,11 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 		case "kill":
 			return e.jobs.kill(who, c.parts)
 		default:
-			return e.walk(ctx, who, c, o)
+			r, err := e.walk(ctx, who, c, o)
+			if err != nil || c.each == nil {
+				return r, err
+			}
+			return e.eachFile(ctx, c, r)
 		}
 	}, nil
 }

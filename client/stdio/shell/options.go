@@ -18,6 +18,8 @@ type options struct {
 	pattern, kind, format      string
 	expression                 *regexp.Regexp
 	pages                      []int
+	fold                       bool
+	size, age                  string
 	pageSize                   int
 	cursor                     string
 }
@@ -80,7 +82,7 @@ func pageNumbers(value string) ([]int, error) {
 func settings(c command) (options, error) {
 	o := options{pageSize: 4096, depth: 32, side: 1024, start: 1}
 	fields := map[string][]string{
-		"ls": {"limit", "cursor"}, "tree": {"depth"}, "find": {"name", "type", "depth", "limit", "cursor"},
+		"ls": {"limit", "cursor"}, "tree": {"depth"}, "find": {"name", "iname", "type", "depth", "limit", "cursor", "size", "mtime"},
 		"grep": {"pattern", "depth", "limit", "cursor"}, "cat": {"lines", "offset_bytes", "offset_chars", "format", "pages", "max_side", "start_page"}, "kill": {},
 	}
 	values := map[string]string{}
@@ -129,6 +131,9 @@ func settings(c command) (options, error) {
 				return o, fmt.Errorf("expected an option and its value. Run help %s", c.op)
 			}
 			k := strings.ReplaceAll(strings.TrimPrefix(strings.TrimPrefix(a[0], "-"), "-"), "-", "_")
+			if c.op == "find" && a[0] == "-maxdepth" {
+				k = "depth"
+			}
 			if _, ok := values[k]; ok {
 				return o, fmt.Errorf("duplicate option. Run help %s", c.op)
 			}
@@ -165,10 +170,38 @@ func settings(c command) (options, error) {
 			o.firstLine, o.lineCount = first, last-first+1
 		case "type":
 			o.kind = v
+			switch v {
+			case "f":
+				o.kind = "file"
+			case "d":
+				o.kind = "directory"
+			case "l":
+				o.kind = "link"
+			case "directory", "file", "link", "tool", "service", "job", "documentation", "host":
+			default:
+				return o, errors.New("invalid -type. Use f, d, l or a MINSH node type")
+			}
+		case "iname":
+			if values["name"] != "" {
+				return o, syntax
+			}
+			o.pattern, o.fold = strings.ToLower(v), true
+		case "size", "mtime":
+			if _, err := findNumber(v, k == "size"); err != nil {
+				return o, err
+			}
+			if k == "size" {
+				o.size = v
+			} else {
+				o.age = v
+			}
 		case "name", "pattern":
 			o.pattern = v
 		case "format":
 			o.format = v
+			if v == "png" {
+				o.format = "image"
+			}
 		case "pages":
 			o.pages, err = pageNumbers(v)
 			if err != nil {
@@ -204,9 +237,19 @@ func settings(c command) (options, error) {
 			return o, errors.New("invalid -name pattern. Use a quoted glob up to 256 bytes, e.g. '*.go'")
 		}
 	}
-	if c.regex {
+	if c.op == "grep" && o.pattern == "" {
+		return o, syntax
+	}
+	if c.regex || c.op == "grep" && strings.Contains(c.flags, "i") {
 		var err error
-		o.expression, err = grepExpression(o.pattern)
+		expr := o.pattern
+		if strings.Contains(c.flags, "i") {
+			if !c.regex {
+				expr = regexp.QuoteMeta(expr)
+			}
+			expr = "(?i)" + expr
+		}
+		o.expression, err = grepExpression(expr)
 		if err != nil {
 			return o, err
 		}

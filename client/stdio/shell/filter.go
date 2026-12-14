@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,9 +122,14 @@ func validFilter(f []string) bool {
 		_, ok := lineCount(f)
 		return ok
 	case "wc":
-		return len(f) == 2 && f[1] == "-l"
-	case "sort", "uniq":
-		return len(f) == 1
+		return len(f) == 2 && slices.Contains([]string{"-l", "-w", "-c"}, f[1])
+	case "sort":
+		return len(f) == 1 || len(f) == 2 && len(f[1]) > 1 && strings.HasPrefix(f[1], "-") && strings.Trim(f[1][1:], "rnu") == ""
+	case "uniq":
+		return len(f) == 1 || len(f) == 2 && f[1] == "-c"
+	case "sed":
+		_, err := textTransform(f)
+		return err == nil
 	case "jq":
 		if len(f) == 2 {
 			_, ok := parseSelector(f[1])
@@ -299,19 +306,77 @@ func pipeline(r *result, filters []filter) (*result, error) {
 	for i, stage := range filters {
 		f := stage.args
 		switch f[0] {
-		case "head", "grep", "uniq":
+		case "uniq":
+			if len(f) == 1 {
+				lines = streamLines(lines, stage)
+				break
+			}
+			var counts []string
+			chunk := slices.Collect(lines)
+			for len(chunk) > 0 {
+				n := 1
+				for n < len(chunk) && chunk[n] == chunk[0] {
+					n++
+				}
+				counts = append(counts, fmt.Sprintf("%d %s", n, chunk[0]))
+				chunk = chunk[n:]
+			}
+			lines = slices.Values(counts)
+		case "sed":
+			fn, _ := textTransform(f)
+			out, err := fn(context.Background(), []byte(joinLines(lines)))
+			if err != nil {
+				return nil, err
+			}
+			lines = slices.Values([]string(nil))
+			if out != "" {
+				lines = strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n")
+			}
+		case "head", "grep":
 			lines = streamLines(lines, stage)
 		case "tail":
 			n, _ := lineCount(f)
 			lines = tailLines(lines, n)
 		case "wc":
 			count := 0
-			for range lines {
-				count++
+			for line := range lines {
+				switch f[1] {
+				case "-l":
+					count++
+				case "-w":
+					for range strings.FieldsSeq(line) {
+						count++
+					}
+				case "-c":
+					count += len(line) + 1
+				}
+			}
+			if i == 0 && f[1] == "-c" {
+				count = len(r.Content[0].(*mcp.TextContent).Text)
 			}
 			lines = slices.Values([]string{strconv.Itoa(count)})
 		case "sort":
-			lines = slices.Values(slices.Sorted(lines))
+			values := slices.Collect(lines)
+			flags := strings.Join(f[1:], "")
+			numberKey := func(s string) float64 {
+				first, _, _ := strings.Cut(strings.TrimSpace(s), " ")
+				n, _ := strconv.ParseFloat(first, 64)
+				return n
+			}
+			compare := func(a, b string) int {
+				if strings.Contains(flags, "r") {
+					a, b = b, a
+				}
+				if strings.Contains(flags, "n") {
+					return cmp.Compare(numberKey(a), numberKey(b))
+				}
+				return strings.Compare(a, b)
+			}
+			slices.SortStableFunc(values, compare)
+			if strings.Contains(flags, "u") {
+				values = slices.CompactFunc(values, func(a, b string) bool { return compare(a, b) == 0 })
+			}
+			lines = slices.Values(values)
 		case "jq":
 			var err error
 			if i != 0 || !structuredInput {
@@ -339,5 +404,9 @@ func pipeline(r *result, filters []filter) (*result, error) {
 			}
 		}
 	}
-	return text(joinLines(lines), nil), nil
+	out := joinLines(lines)
+	if len(out) > maxText {
+		return nil, limit
+	}
+	return text(out, nil), nil
 }

@@ -723,8 +723,8 @@ mcp.run(transport="stdio")
                     ("/demo.host/mail.mcp/bin/read_mail --stats true", "--help"),
                     ("cat /demo.host/workspace/scan.pdf --format image", "page_count"),
                     ("find /demo.host/workspace --maxdepth 3", "--depth"),
-                    ("grep -rEn '^func .*Execute' /demo.host/workspace", "grep -E"),
-                    ("grep -E -n '^func' /demo.host/workspace", "line numbers"),
+                    ("grep -Z '^func .*Execute' /demo.host/workspace", "grep -E"),
+                    ("grep -E -n '^func'", "line numbers"),
                     ("echo '{}' | /demo.host/mail.mcp/list_mail", "/bin/TOOL"),
                     (
                         "/demo.host/mail.mcp/bin/read_mail --message ^mail$",

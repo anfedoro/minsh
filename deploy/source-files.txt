@@ -158,6 +158,7 @@ client/stdio/shell/catalog.go
 client/stdio/shell/engine.go
 client/stdio/shell/examples.go
 client/stdio/shell/files.go
+client/stdio/shell/flags.go
 client/stdio/shell/filter.go
 client/stdio/shell/guidance_test.go
 client/stdio/shell/help.go
@@ -168,6 +169,8 @@ client/stdio/shell/lock_windows.go
 client/stdio/shell/options.go
 client/stdio/shell/parse.go
 client/stdio/shell/platform_test.go
+client/stdio/shell/readops.go
+client/stdio/shell/readops_test.go
 client/stdio/shell/search.go
 client/stdio/shell/search_test.go
 client/stdio/shell/shell_help.json

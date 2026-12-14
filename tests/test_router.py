@@ -162,9 +162,9 @@ async def test_grep_usage_before_routing(monkeypatch):
     )
     gateway = router.Router(Grants(), Settings(), {})
     for line in (
-        "grep -rEn '^private.*value' /dev.host/docs",
-        "nohup grep -E -n '^private' /dev.host/docs",
-        "grep private /dev.host/docs",
+        "grep -Z '^private.*value' /dev.host/docs",
+        "nohup grep -E -n '^private'",
+        "grep private docs",
     ):
         result = await gateway.invoke(line)
         assert result.isError

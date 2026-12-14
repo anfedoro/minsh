@@ -48,7 +48,7 @@ type searchPage struct {
 func (s *searchPage) sign(b []byte) []byte {
 	mac := hmac.New(sha256.New, s.engine.cursorKey[:])
 	o := s.opt
-	json.NewEncoder(mac).Encode([]any{"search", s.who, s.engine.TreeVersion(), s.cmd.op, s.cmd.target, o.pattern, o.expression != nil, o.kind, o.depth, o.pageSize})
+	json.NewEncoder(mac).Encode([]any{"search", s.who, s.engine.TreeVersion(), s.cmd.op, s.cmd.target, o.pattern, o.expression != nil, o.kind, o.depth, o.pageSize, o.fold, o.size, o.age, s.cmd.flags, s.cmd.before, s.cmd.after})
 	mac.Write(b)
 	return mac.Sum(nil)
 }
@@ -191,6 +191,9 @@ func (s *searchPage) grep(ctx context.Context, nodes []node, p []string, start i
 	// Count validated text even when the literal prefilter ruled out a hit.
 	// Read-ahead beyond this page is never counted.
 	s.textObjects++
+	if strings.ContainsAny(s.cmd.flags, "vcl") || s.cmd.before+s.cmd.after > 0 {
+		return s.grepLines(ctx, n.Path, data, start)
+	}
 	if first < 0 {
 		return nil
 	}
@@ -250,7 +253,7 @@ func (s *searchPage) visit(ctx context.Context, dir string, parts []string, sing
 		nodes = []node{entry(path.Dir(dir), path.Base(dir), "file", "")}
 	} else {
 		var err error
-		nodes, err = s.engine.listing(ctx, s.who, dir, parts, false)
+		nodes, err = s.engine.listing(ctx, s.who, dir, parts, s.opt.size != "" || s.opt.age != "")
 		if err != nil {
 			if len(s.resume.Index) > depth {
 				return changed
@@ -313,7 +316,12 @@ func (s *searchPage) visit(ctx context.Context, dir string, parts []string, sing
 			continue
 		}
 		if s.cmd.op == "find" {
-			match, _ := path.Match(s.opt.pattern, n.Name)
+			name := n.Name
+			if s.opt.fold {
+				name = strings.ToLower(name)
+			}
+			match, _ := path.Match(s.opt.pattern, name)
+			match = match && s.opt.matchesInfo(n)
 			if match && (s.opt.kind == "" || n.Type == s.opt.kind) {
 				if err := s.emit(n, n.Path, 0, nil); err != nil {
 					return err
@@ -345,7 +353,9 @@ func (e *Engine) search(ctx context.Context, who string, c command, o options) (
 		if o.expression != nil {
 			prefix, _ = o.expression.LiteralPrefix()
 		}
-		s.needle = []byte(prefix)
+		if !strings.Contains(c.flags, "v") {
+			s.needle = []byte(prefix)
+		}
 	}
 	if o.cursor != "" {
 		if err := s.restore(); err != nil {
@@ -401,4 +411,66 @@ func (e *Engine) search(ctx context.Context, who string, c command, o options) (
 		data["continued"] = true
 	}
 	return text(strings.Join(s.lines, "\n"), data), nil
+}
+
+// Keep at most B preceding lines. Re-scan on continuation so context
+// crossing a page boundary is reported once, in file order.
+func (s *searchPage) grepLines(ctx context.Context, name string, data []byte, start int) error {
+	c := s.cmd
+	invert, countOnly, listOnly := strings.Contains(c.flags, "v"), strings.Contains(c.flags, "c"), strings.Contains(c.flags, "l")
+	var previous [][]byte
+	num, count, last, until := 0, 0, 0, 0
+	emit := func(i int, line []byte) error {
+		if i < start || i <= last {
+			return nil
+		}
+		last = i
+		return s.emitLine(name, i, line, data)
+	}
+	for raw := range bytes.Lines(data) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		num++
+		line := bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\r'})
+		var hit bool
+		if s.opt.expression != nil {
+			hit = s.opt.expression.Match(line)
+		} else {
+			hit = bytes.Contains(line, []byte(s.opt.pattern))
+		}
+		if hit != invert {
+			count++
+			if listOnly {
+				return s.emit(object{"path": name}, name, 0, nil)
+			}
+			if countOnly {
+				continue
+			}
+			for i, p := range previous {
+				if err := emit(num-len(previous)+i, p); err != nil {
+					return err
+				}
+			}
+			previous = previous[:0]
+			until = num + c.after
+		}
+		if countOnly || listOnly {
+			continue
+		}
+		if num <= until {
+			if err := emit(num, line); err != nil {
+				return err
+			}
+		} else if c.before > 0 {
+			previous = append(previous, line)
+			if len(previous) > c.before {
+				previous = previous[1:]
+			}
+		}
+	}
+	if countOnly {
+		return s.emit(object{"path": name, "count": count}, fmt.Sprintf("%s:%d", name, count), 0, nil)
+	}
+	return nil
 }

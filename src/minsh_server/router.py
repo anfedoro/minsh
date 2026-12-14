@@ -119,6 +119,32 @@ def stages(line: str) -> list[list[str]]:
     return parts
 
 
+def command_flags(op: list[str]) -> tuple[str, list[str]]:
+    allowed = {"ls": "alhRtS", "tree": "ad", "grep": "Ernivcl", "cat": "n"}
+    flags = ""
+    pos = 1
+    while pos < len(op) and op[pos].startswith("-"):
+        arg = op[pos]
+        pos += 1
+        if arg == "--":
+            break
+        if op[0] == "tree" and arg == "-L":
+            if pos == len(op) or not op[pos].isascii() or not op[pos].isdigit() or not 1 <= int(op[pos]) <= 64:
+                raise ValueError
+            pos += 1
+            continue
+        if op[0] == "grep" and len(arg) > 1 and arg[1] in "ABC":
+            if len(arg) == 2:
+                pos += 1
+            continue
+        if arg == "-" or any(c not in allowed[op[0]] or c in flags for c in arg[1:]) or len(set(arg[1:])) != len(arg)-1:
+            if op[0] == "grep":
+                raise CommandError(TOPICS["grep"].split("\n", 1)[0])
+            raise ValueError
+        flags += arg[1:]
+    return flags, op[pos:]
+
+
 def route(line: str) -> str:
     pipeline = stages(line)
     if help_topic(pipeline):
@@ -131,11 +157,16 @@ def route(line: str) -> str:
         op = pipeline[1]
     if not op:
         raise ValueError
-    if op[0] in ("ls", "tree", "find", "grep", "cat", "kill"):
-        has_flag = (op[0] == "ls" and op[1:2] in (["-a"], ["-l"], ["-la"], ["-al"])) or (
-            op[0] == "grep" and op[1:2] == ["-E"]
-        )
-        args = op[2:] if has_flag else op[1:]
+    if op[0] in ("ls", "tree", "grep", "cat"):
+        _, args = command_flags(op)
+        if op[0] == "grep" and len(args) > 2 and args[2] not in ("--limit", "--cursor", "--depth", "-limit", "-cursor", "-depth"):
+            raise CommandError(TOPICS["grep"].split("\n", 1)[0])
+        if op[0] == "grep" and len(args) > 1 and not args[0].startswith("/"):
+            args = [args[1], args[0], *args[2:]]
+    elif op[0] in ("find", "kill", "diff"):
+        args = op[1:]
+    elif op[0] in ("sed", "head", "tail", "wc"):
+        args = op[1:][-1:]
     else:
         args = op
     if op[0] == "grep" and (not args or not args[0].startswith("/")):
@@ -147,6 +178,7 @@ def route(line: str) -> str:
         if (
             len(pipeline) != 1
             or op != first
+            or (op[0] == "cat" and len(op) != 2)
             or len(args) != 1
             or op[0] not in (("ls", "tree") if target == "/" else ("cat",))
         ):
@@ -307,6 +339,7 @@ class Router:
                 return CallToolResult(
                     content=[TextContent(type="text", text=GUIDE)]
                 ), "success"
+            flags, _ = command_flags(op)
             entries = [
                 {
                     "name": "AGENTS.md",
@@ -317,7 +350,7 @@ class Router:
                 }
             ]
             for name, row in routes.items():
-                if name.startswith(".") and op[1] not in ("-a", "-la", "-al"):
+                if name.startswith(".") and "a" not in flags:
                     continue
                 entry = {
                     "name": name,
@@ -330,7 +363,9 @@ class Router:
                     entry["description"] = row["device_description"]
                 entries.append(entry)
             entries.sort(key=lambda e: e["name"])
-            long = op[1] in ("-l", "-la", "-al")
+            if "d" in flags:
+                entries = [e for e in entries if e["type"] == "host"]
+            long = "l" in flags
             summary = "\n".join(root_line(e, long) for e in entries)
             return CallToolResult(
                 content=[TextContent(type="text", text=summary)],

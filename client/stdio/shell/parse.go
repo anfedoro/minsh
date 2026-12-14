@@ -30,6 +30,10 @@ type command struct {
 	input                    object
 	filters                  []filter
 	regex                    bool
+	flags                    string
+	before, after            int
+	reader                   []string
+	each                     []string
 	background, hidden, long bool
 }
 
@@ -130,28 +134,9 @@ func parse(line string) (command, error) {
 	} else {
 		c.op = a[0]
 		a = a[1:]
-		switch c.op {
-		case "ls", "tree", "find", "grep", "cat", "kill":
-		default:
-			return c, syntax
-		}
-		if c.op == "grep" && len(a) > 0 && a[0] == "-E" {
-			c.regex = true
-			a = a[1:]
-		}
-		if c.op == "grep" && (len(a) == 0 || !strings.HasPrefix(a[0], "/")) {
-			usage, _, _ := strings.Cut(topics["grep"], "\n")
-			return c, errors.New(usage)
-		}
-		if c.op == "ls" && len(a) > 0 && strings.HasPrefix(a[0], "-") {
-			switch a[0] {
-			case "-a", "-l", "-la", "-al":
-			default:
-				return c, syntax
-			}
-			c.hidden = strings.Contains(a[0], "a")
-			c.long = strings.Contains(a[0], "l")
-			a = a[1:]
+		a, err = c.operands(a)
+		if err != nil {
+			return c, err
 		}
 	}
 	if len(a) == 0 || len(a[0]) > 4096 || !strings.HasPrefix(a[0], "/") || strings.Contains(a[0], "\\") || strings.Contains(a[0], "//") {
@@ -176,7 +161,7 @@ func parse(line string) (command, error) {
 		}
 	}
 	c.args = a[1:]
-	if c.input != nil && (len(c.args) != 0 || c.long || c.hidden) {
+	if c.input != nil && (len(c.args) != 0 || c.long || c.hidden || c.reader != nil || c.each != nil) {
 		return c, syntax
 	}
 	c.filters, err = compileFilters(stages[1:])

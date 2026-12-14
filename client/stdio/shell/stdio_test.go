@@ -52,6 +52,7 @@ func TestStdioBinary(t *testing.T) {
 		"cat /demo.host/docs/scan.pdf --pages 2",
 		`echo '{"pages":[2],"format":"image"}' | cat /demo.host/docs/scan.pdf`,
 		"cat /demo.host/docs/scan.pdf --pages 2 --format image",
+		"cat /demo.host/docs/scan.pdf --pages 2 --format png",
 	} {
 		r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "minsh", Arguments: object{"command": line}})
 		if err != nil {
@@ -66,7 +67,7 @@ func TestStdioBinary(t *testing.T) {
 				t.Fatal(line, "missing or wrong document page count")
 			}
 		}
-		if strings.Contains(line, "image") {
+		if strings.Contains(line, "image") || strings.HasSuffix(line, " png") {
 			if len(r.Content) != 1 {
 				t.Fatal(line, "expected exactly one image")
 			}

@@ -127,7 +127,7 @@ func (e *Engine) read(ctx context.Context, who string, c command, o options) (*r
 // policy edit, a different request or a restart invalidates old cursors.
 func (e *Engine) listingPage(who string, c command, o options, nodes []node) (int, func(int) string, error) {
 	h := sha256.New()
-	if err := json.NewEncoder(h).Encode([]any{who, e.revision, c.target, c.long, c.hidden, o.pageSize, nodes}); err != nil {
+	if err := json.NewEncoder(h).Encode([]any{who, e.revision, c.target, c.long, c.hidden, c.flags, o.pageSize, nodes}); err != nil {
 		return 0, nil, unavailable
 	}
 	digest := h.Sum(nil)
@@ -183,7 +183,7 @@ outer:
 		}
 		d := queue[0]
 		queue = queue[1:]
-		nodes, err := e.listing(ctx, who, d.target, d.parts, c.long)
+		nodes, err := e.listing(ctx, who, d.target, d.parts, c.long || strings.ContainsAny(c.flags, "St"))
 		if err != nil {
 			if d.depth == 0 {
 				return nil, err
@@ -191,7 +191,7 @@ outer:
 			truncated = true
 			continue
 		}
-		slices.SortFunc(nodes, func(a, b node) int { return strings.Compare(a.Name, b.Name) })
+		sortNodes(nodes, c.flags)
 		start := 0
 		var sign func(int) string
 		if c.op == "ls" {
@@ -219,6 +219,9 @@ outer:
 			}
 			p := append(slices.Clone(d.parts), n.Name)
 			folder := slices.Contains([]string{"directory", "service", "job", "host"}, n.Type)
+			if c.op == "tree" && strings.Contains(c.flags, "d") && !folder {
+				continue
+			}
 			if folder && c.op != "ls" && d.depth+1 < o.depth {
 				queue = append(queue, walkDir{n.Path, p, d.depth + 1})
 			}
@@ -232,7 +235,7 @@ outer:
 					fields = append(fields, strings.Join(n.Actions, ","))
 				}
 				if n.Size != nil {
-					fields = append(fields, strconv.FormatInt(*n.Size, 10))
+					fields = append(fields, displaySize(*n.Size, strings.Contains(c.flags, "h")))
 				}
 				if n.Modified != "" {
 					fields = append(fields, n.Modified)
@@ -256,7 +259,7 @@ outer:
 			}
 		}
 	}
-	if c.op == "tree" {
+	if c.op == "tree" && !strings.Contains(c.flags, "R") {
 		slices.Sort(lines)
 	}
 	data := object{"entries": rows, "truncated": truncated}
