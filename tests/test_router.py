@@ -261,3 +261,17 @@ async def test_restricted_grants_never_fall_back_to_old_client(monkeypatch):
     gateway.channels["link"] = router.Channel(socket, 1)
     assert (await gateway.invoke("ls /dev.host")).isError
     assert socket.sent.empty()
+
+
+def test_inventory_is_bounded_and_display_only():
+    data = {"os": "darwin", "arch": "arm64", "resources": [
+        {"path": "docs", "kind": "filesystem", "mode": "lr", "command": "private"},
+        {"path": "svc.mcp", "kind": "mcp", "description": " x   y "},
+        {"path": "svc.mcp/bin/show", "kind": "tool", "mode": "x", "available": True},
+    ]}
+    rows = router.console_inventory(data)["resources"]
+    assert rows[0] == {"path": "docs", "kind": "filesystem", "mode": "lr"}
+    assert rows[1]["description"] == "x y"
+    assert rows[2]["available"]
+    for bad in [None, [{"path": "../bad"}], data["resources"] * 180, [rows[2]]]:
+        assert router.console_inventory({**data, "resources": bad}) is None

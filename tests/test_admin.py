@@ -410,6 +410,9 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
         await approve(client, invite.user_code)
         host, _ = await devices.issue_access_token(invite.device_code)
         target = host.connector_id
+        missing = await post(client, "create-key", label="Reader", hosts=[target], rules={})
+        assert missing.status_code == 400
+        assert (await state(client))["keys"] == []
         response = await post(client, "create-key", label="Reader", hosts=[target], rules={target: {}})
         key = response.json()["key"].split("_")[1]
 
@@ -430,7 +433,12 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
         assert (await post(client, "grant-hosts", id=key, hosts=[target], rules=rules)).status_code == 200
         current = await grant()
         assert previous[0] != current[0]
-        assert (await state(client))["keys"][0]["rules"] == rules
+        snapshot = await state(client)
+        assert snapshot["keys"][0]["rules"] == rules
+        assert [e["action"] for e in snapshot["history"]] == ["change-rules", "grant-rules", "create-key"]
+        assert response.json()["key"] not in str(snapshot)
+        assert snapshot["hosts"][0]["inventory"] is None
+        assert "tunnel_id" not in snapshot["hosts"][0]
         for extra in [{}, {"rules": rules}]:
             await post(client, "grant-hosts", id=key, hosts=[target], **extra)
             assert await grant() == current

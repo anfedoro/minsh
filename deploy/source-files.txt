@@ -159,10 +159,11 @@ client/stdio/shell/catalog.go
 client/stdio/shell/engine.go
 client/stdio/shell/examples.go
 client/stdio/shell/files.go
-client/stdio/shell/flags.go
 client/stdio/shell/filter.go
+client/stdio/shell/flags.go
 client/stdio/shell/guidance_test.go
 client/stdio/shell/help.go
+client/stdio/shell/inventory.go
 client/stdio/shell/jobs.go
 client/stdio/shell/lock_other.go
 client/stdio/shell/lock_unix.go

@@ -49,10 +49,18 @@
         </div>
         <div class="heading"><h2>Hosts</h2><button class="quiet" id="refresh">Refresh</button></div>
         <ul id="host-list"></ul>
+        <details class="activity">
+          <summary>Recent access changes</summary>
+          <ul id="history"></ul>
+        </details>
+        <details class="activity">
+          <summary>File change approvals</summary>
+          <p>Unavailable in read-only mode. MINSH cannot submit or apply file changes.</p>
+        </details>
       </section>
       <section id="keys" hidden>
         <h2>Create an API key</h2>
-        <p>Use a separate key for each chat. Select the hosts this key can use. An empty selection grants no access.</p>
+        <p>Use a separate key for each chat. Choose a host and grant specific folder permissions or MCP tools. New keys start with no access.</p>
         <form id="create">
           <input aria-label="Key name" name="label" maxlength="80" placeholder="Integration name" required>
           <fieldset class="grants" id="new-grants"></fieldset>

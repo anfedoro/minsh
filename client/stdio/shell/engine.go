@@ -404,8 +404,8 @@ func (e *Engine) MetadataTag(line string, r *result) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// TreeVersion is an opaque invalidation hint. Private configuration and
-// service names are not transmitted. Actual reads still recheck policy.
+// TreeVersion is an opaque invalidation hint. The console receives a separate
+// projection of the virtual names. Actual reads still recheck policy.
 func (e *Engine) TreeVersion() string {
 	h := hmac.New(sha256.New, e.cursorKey[:])
 	h.Write(e.revision[:])

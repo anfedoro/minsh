@@ -188,6 +188,7 @@ class OwnerStore:
             return False
         await OwnerStore._clear_host_access(db, host)
         await db.execute("DELETE FROM minsh_counts WHERE connector_id=?", (host,))
+        await db.execute("DELETE FROM minsh_service_counts WHERE connector_id=?", (host,))
         await db.execute("DELETE FROM minsh_aliases WHERE connector_id=?", (host,))
         await db.execute("DELETE FROM device_keys WHERE connector_id=?", (host,))
         await db.execute("DELETE FROM tunnels WHERE connector_id=?", (host,))

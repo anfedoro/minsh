@@ -17,7 +17,7 @@ function bind(element, handler) {
   const form = element instanceof HTMLFormElement;
   element.addEventListener(form ? "submit" : "click", async event => {
     event.preventDefault();
-    const button = form ? element.querySelector("button") : element;
+    const button = form ? element.querySelector("button:not([type=button])") : element;
     button.disabled = true;
     notice();
     try {
@@ -95,25 +95,163 @@ function select(name) {
   }
 }
 
-function chooseHosts(panel, hosts, granted = []) {
-  const title = document.createElement("legend");
-  title.textContent = "Host access";
-  panel.replaceChildren(title);
-  for (const host of hosts.filter(h => h.status === "ACTIVE")) {
-    const row = document.createElement("label");
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.name = "hosts";
-    box.value = host.id;
-    box.checked = granted.includes(host.id);
-    row.append(box, (host.alias || host.name) + " · " + host.id);
-    panel.append(row);
-  }
-  if (!panel.querySelector("input")) panel.append("Authorize a host to grant access.");
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
 }
 
+function check(parent, title, checked) {
+  const label = element("label", "");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  label.append(input, title);
+  parent.append(label);
+  return input;
+}
+
+function inventoryPanel(host) {
+  const panel = element("details", "", "inventory");
+  const inventory = host.inventory;
+  panel.append(element("summary", inventory ? "Resources · " + inventory.os + "/" + inventory.arch : "Resources"));
+  if (!inventory || inventory.truncated) {
+    panel.append(element("small", inventory ? "Inventory exceeds the display limit." : "No live inventory. Connect a current client and refresh."));
+  } else {
+    if (!inventory.resources.length) panel.append(element("small", "No resources shared."));
+    for (const item of inventory.resources) {
+      const row = element("div", "", item.kind);
+      const name = item.path.split("/").slice(1).join("/") || item.path;
+      row.append(element("code", name + (["filesystem", "mcp"].includes(item.kind) ? "/" : "")));
+      let detail = item.description || "";
+      if (item.kind === "tool") {
+        detail = item.available === undefined ? "Allowed · not checked" : item.available ? "Last seen" : "Missing from last listing";
+      } else if (item.kind !== "mcp") {
+        detail = [item.mode || "No permissions", detail].filter(Boolean).join(" · ");
+      }
+      if (detail) row.append(element("small", detail));
+      panel.append(row);
+    }
+    panel.append(element("small", "Local limits apply. Create, write and delete are inactive. Tool status updates after discovery."));
+  }
+  for (const count of host.services || []) {
+    panel.append(element("small", count.service + " · " + count.outcome + " · " + count.calls + " requests in 7 days"));
+  }
+  return panel;
+}
+
+const fileActions = {l: "List", r: "Read", s: "Search", i: "Images", p: "PDF"};
+
+function resourceEditor(parent, host, saved) {
+  const grid = element("div", "", "resources");
+  const items = host.inventory?.resources || [];
+  const paths = new Map();
+  function add(path, mode, tool) {
+    if (paths.has(path)) return;
+    const row = element("div", "", "rule");
+    row.append(element("code", path));
+    const bits = [];
+    const current = saved[path] || "";
+    for (const [bit, title] of Object.entries(tool ? {x: "Execute"} : fileActions)) {
+      if (!mode.includes(bit) && !current.includes(bit)) continue;
+      const input = check(row, title, current.includes(bit));
+      bits.push([input, bit]);
+    }
+    if (!bits.length) row.append(element("small", "No active permissions"));
+    if (!tool && path.includes("/")) {
+      const inherit = element("button", "Inherit parent", "quiet");
+      inherit.type = "button";
+      bind(inherit, () => {
+        paths.delete(path);
+        row.remove();
+      });
+      row.append(inherit);
+    }
+    paths.set(path, bits);
+    grid.append(row);
+  }
+  for (const item of items) {
+    if (item.kind === "filesystem" || item.kind === "tool") add(item.path, item.mode, item.kind === "tool");
+  }
+  for (const [path, mode] of Object.entries(saved)) {
+    if (!paths.has(path)) add(path, mode, mode === "x");
+  }
+  if (!host.scoped) grid.append(element("small", "Restricted access requires a connected, compatible client."));
+  const mounts = items.filter(item => item.kind === "filesystem");
+  if (mounts.length) {
+    const field = element("input", "");
+    field.placeholder = mounts[0].path + "/subfolder";
+    field.setAttribute("aria-label", "Virtual subfolder path");
+    const button = element("button", "Add path", "quiet");
+    button.type = "button";
+    bind(button, () => {
+      const path = field.value;
+      const mount = mounts.find(m => path.startsWith(m.path + "/"));
+      if (!mount || path.split("/").some(part => ["", ".", ".."].includes(part)) || paths.has(path)) {
+        throw new Error("Enter a new relative path under a shared folder.");
+      }
+      add(path, mount.mode, false);
+      field.value = "";
+    });
+    const extra = element("div", "", "extra");
+    extra.append(field, button);
+    parent.append(extra);
+  }
+  parent.append(grid);
+  return () => {
+    const rules = Object.create(null);
+    for (const [path, bits] of paths) {
+      const mode = bits.filter(([box]) => box.checked).map(([, bit]) => bit).join("");
+      if (mode || path.includes("/") && !bits.some(([, bit]) => bit === "x")) rules[path] = mode;
+    }
+    return rules;
+  };
+}
+
+function chooseHosts(panel, hosts, key = {hosts: []}) {
+  panel.replaceChildren(element("legend", "Host access"));
+  const editors = [];
+  for (const host of hosts.filter(h => h.status === "ACTIVE")) {
+    const granted = key.hosts.includes(host.id);
+    const legacy = granted && !Object.hasOwn(key.rules || {}, host.id);
+    const group = element("div", "", "grant-host");
+    const box = check(group, (host.alias || host.name) + " · " + host.id, granted);
+    box.name = "hosts";
+    box.value = host.id;
+    const body = element("div", "");
+    const keep = legacy && check(body, "Keep existing access to all locally permitted resources", true);
+    const editor = element("div", "");
+    editor.append(element("small", "A more specific path replaces its parent rule. No boxes on a subpath denies it. The client always enforces local restrictions."));
+    let read;
+    const sync = () => {
+      body.hidden = !box.checked;
+      editor.hidden = Boolean(keep && keep.checked);
+      if (box.checked && !editor.hidden && !read) {
+        read = resourceEditor(editor, host, key.rules?.[host.id] || {});
+      }
+    };
+    box.addEventListener("change", sync);
+    if (keep) keep.addEventListener("change", sync);
+    sync();
+    body.append(editor);
+    group.append(body);
+    panel.append(group);
+    editors.push(() => {
+      if (!box.checked || keep && keep.checked) return null;
+      const rules = read();
+      if (!Object.values(rules).some(Boolean)) throw new Error("Choose permissions or uncheck the host.");
+      return [host.id, rules];
+    });
+  }
+  if (!editors.length) panel.append("Authorize a host to grant access.");
+  return () => Object.fromEntries(editors.map(read => read()).filter(Boolean));
+}
+
+let newRules;
+
 function updateCreateLabel() {
-  const selected = $("new-grants").querySelectorAll("input:checked").length;
+  const selected = $("new-grants").querySelectorAll("input[name=hosts]:checked").length;
   $("create-key").textContent = selected ? "Create key" : "Create key without host access";
 }
 
@@ -123,7 +261,7 @@ function grantForm(hosts, key) {
   const form = document.createElement("form");
   const fieldset = document.createElement("fieldset");
   fieldset.className = "grants";
-  chooseHosts(fieldset, hosts, key.hosts);
+  const readRules = chooseHosts(fieldset, hosts, key);
   if (!fieldset.querySelector("input:checked")) {
     fieldset.querySelector("legend").textContent = "No host access";
     fieldset.classList.add("unassigned");
@@ -132,7 +270,7 @@ function grantForm(hosts, key) {
   save.textContent = "Save access";
   form.append(fieldset, save);
   bind(form, async () => {
-    await api("grant-hosts", {id: key.id, hosts: new FormData(form).getAll("hosts")});
+    await api("grant-hosts", {id: key.id, hosts: new FormData(form).getAll("hosts"), rules: readRules()});
     await load();
     notice("Host access updated.");
   });
@@ -204,9 +342,13 @@ async function load() {
       " · Last 7 days: " + (host.usage.success || 0) + " succeeded, " + (host.usage.denied || 0) +
       " denied, " + (host.usage.error || 0) + " failed",
     host.status === "REVOKED" ? "Delete" : host.status === "ACTIVE" && "Revoke",
-    () => changeAccess(host.status === "REVOKED" ? "delete-host" : "revoke-host", host.id)
+    () => changeAccess(host.status === "REVOKED" ? "delete-host" : "revoke-host", host.id),
+    host.status === "ACTIVE" && inventoryPanel(host)
   ]);
-  chooseHosts($("new-grants"), state.hosts);
+  list("history", state.history || [], "No changes yet.", item => [
+    item.action.replaceAll("-", " "), [new Date(item.created).toLocaleString(), item.target, item.host].filter(Boolean).join(" · ")
+  ]);
+  newRules = chooseHosts($("new-grants"), state.hosts);
   updateCreateLabel();
   list("key-list", state.keys, "No active keys.", key => [
     key.label, "Key ID " + key.id + " · " + (key.used ? "Last used " + new Date(key.used).toLocaleString() : "Never used"),
@@ -285,7 +427,7 @@ bind($("approve"), async () => {
 });
 bind($("create"), async form => {
   const hosts = new FormData(form).getAll("hosts");
-  const result = await api("create-key", {label: form.elements.label.value, hosts});
+  const result = await api("create-key", {label: form.elements.label.value, hosts, rules: newRules()});
   form.reset();
   updateCreateLabel();
   $("issued-access").classList.toggle("unassigned", !hosts.length);

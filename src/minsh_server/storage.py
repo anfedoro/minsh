@@ -130,6 +130,24 @@ class ApiKeyStore:
                     day TEXT NOT NULL, connector_id TEXT NOT NULL, outcome TEXT NOT NULL,
                     calls INTEGER NOT NULL, PRIMARY KEY(day,connector_id,outcome))""")
 
+            await connection.execute("""
+                CREATE TABLE IF NOT EXISTS minsh_service_counts (
+                    day TEXT NOT NULL, connector_id TEXT NOT NULL, service TEXT NOT NULL,
+                    outcome TEXT NOT NULL, calls INTEGER NOT NULL,
+                    PRIMARY KEY(day,connector_id,service,outcome))""")
+            await connection.execute("""
+                CREATE TABLE IF NOT EXISTS minsh_access_history (
+                    principal TEXT NOT NULL, created TEXT NOT NULL, action TEXT NOT NULL,
+                    target TEXT NOT NULL, host TEXT NOT NULL)""")
+
+    async def count_service(self, connector_id: str, service: str, outcome: str) -> None:
+        async with await self._connect() as db:
+            await db.execute("""
+                INSERT INTO minsh_service_counts
+                SELECT date('now'),connector_id,?,?,1 FROM connectors WHERE connector_id=?
+                ON CONFLICT(day,connector_id,service,outcome) DO UPDATE SET calls=calls+1
+                """, (service, outcome, connector_id))
+
     async def assign_alias(self, connector_id: str, name: str) -> str:
         async with await self._connect() as db:
             await db.execute("BEGIN IMMEDIATE")

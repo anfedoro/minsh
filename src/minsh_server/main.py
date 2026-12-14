@@ -284,6 +284,7 @@ def create_app(
         waiter,
         enrollment_limiter,
         invalidate_rotated_runtime,
+        router,
     )
 
     @app.get("/health", response_model=HealthResponse)
@@ -605,6 +606,7 @@ def create_app(
                     )
             await router.serve(
                 websocket, tunnel, metadata, version,
+                inventory=hello.get("inventory"),
                 scoped=type(hello.get("permissions")) is int and hello["permissions"] == 1,
             )
         except WebSocketDisconnect:

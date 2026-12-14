@@ -966,6 +966,15 @@ mcp.run(transport="stdio")
             owner_state = (await http.get("/admin/state")).json()
             usage = next(h["usage"] for h in owner_state["hosts"] if h["id"] == host)
             assert usage["success"] >= 5 and usage["error"] >= 1
+            displayed = next(h for h in owner_state["hosts"] if h["id"] == host)
+            assert displayed["inventory"]["os"] and displayed["inventory"]["arch"]
+            resources = {r["path"] for r in displayed["inventory"]["resources"]}
+            assert {"workspace", "mail.mcp", "mail.mcp/bin/read_mail"} <= resources
+            assert "mail.mcp/bin/send_mail" not in resources
+            assert str(tmp_path) not in str(displayed["inventory"])
+            assert any(r["service"] == "mail.mcp" and r["calls"] > 0 for r in displayed["services"])
+            assert "grant-host" in {r["action"] for r in owner_state["history"]}
+            assert key not in str(owner_state)
 
             await change("grant-hosts", id=key.split("_")[1], hosts=[])
             # A previously discovered PDF must not be readable after revocation.
@@ -1016,6 +1025,12 @@ mcp.run(transport="stdio")
                         while (await run("ls /demo.host")).isError:
                             await asyncio.sleep(0.1)
                     assert (await run(command)).isError
+                    snapshot = (await http.get("/admin/state")).json()
+                    device = next(h for h in snapshot["hosts"] if h["id"] == host)
+                    assert any(
+                        r["path"] == "workspace/sample.txt" and "r" not in r["mode"]
+                        for r in device["inventory"]["resources"]
+                    )
                 else:
                     await expect_text()
             for mode in ("lr", "l"):

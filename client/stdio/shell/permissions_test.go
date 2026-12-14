@@ -110,3 +110,33 @@ func TestOperatorChmod(t *testing.T) {
 		t.Fatal("grant not restored")
 	}
 }
+
+func TestInventoryIsDisplayOnly(t *testing.T) {
+	p, root, counter := fixture(t)
+	e, err := Open(p, "inventory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	rows := e.Inventory()["resources"].([]object)
+	if len(rows) != 3 || rows[2]["path"] != "sample.mcp/bin/search" || rows[2]["available"] != nil {
+		t.Fatal(rows)
+	}
+	if strings.Contains(show(structured(e.Inventory())), root) || strings.Contains(show(structured(e.Inventory())), counter) {
+		t.Fatal("local paths in inventory")
+	}
+	if r := e.Execute(t.Context(), "user", "ls /demo.host/sample.mcp/bin"); r.IsError {
+		t.Fatal(show(r))
+	}
+	if e.Inventory()["resources"].([]object)[2]["available"] != true {
+		t.Fatal("missing observed tool")
+	}
+	for _, line := range []string{"ls /demo.host/sample.mcp/bin", "/demo.host/sample.mcp/bin/search --help", "cat /demo.host/docs/sample"} {
+		if e.ServiceName(line) != "" {
+			t.Fatal(line)
+		}
+	}
+	if e.ServiceName("/demo.host/sample.mcp/bin/search --query private") != "sample.mcp" {
+		t.Fatal("wrong service")
+	}
+}

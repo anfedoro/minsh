@@ -200,11 +200,58 @@ def route(line: str) -> str:
     return parts[1]
 
 
+def console_inventory(data):
+    """Project untrusted hello metadata onto a small display-only schema."""
+    if not isinstance(data, dict):
+        return None
+    platform = {}
+    for key in ("os", "arch"):
+        value = data.get(key)
+        if not isinstance(value, str) or not value.isascii() or not value.isalnum() or len(value) > 24:
+            return None
+        platform[key] = value
+    items = data.get("resources")
+    if data.get("truncated") is True:
+        return {**platform, "truncated": True, "resources": []}
+    if not isinstance(items, list) or len(items) > 512:
+        return None
+    resources = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        path, kind, mode = item.get("path"), item.get("kind"), item.get("mode", "")
+        if (
+            not isinstance(path, str) or not path.isprintable() or len(path) > 1024
+            or "\\" in path or ":" in path or path in resources
+            or any(part in ("", ".", "..") for part in path.split("/"))
+            or kind not in ("mcp", "filesystem", "tool", "rule")
+            or not isinstance(mode, str) or len(mode) > 8 or not set(mode) <= set("lrsipcwdx")
+        ):
+            return None
+        parent, _, rel = path.partition("/")
+        if kind in ("filesystem", "mcp") and rel:
+            return None
+        if kind == "tool" and (
+            resources.get(parent, {}).get("kind") != "mcp" or mode != "x"
+            or not rel.startswith("bin/") or rel.count("/") != 1
+        ):
+            return None
+        if kind == "rule" and (not rel or resources.get(parent, {}).get("kind") != "filesystem"):
+            return None
+        row = resources[path] = {"path": path, "kind": kind, "mode": mode}
+        if kind == "tool" and isinstance(item.get("available"), bool):
+            row["available"] = item["available"]
+        if isinstance(item.get("description"), str):
+            row["description"] = " ".join(item["description"][:160].split())
+    return {**platform, "resources": list(resources.values())}
+
+
 @dataclass
 class Channel:
     socket: object
     generation: int
     version: str = ""
+    inventory: dict | None = None
     scoped: bool = False
     pending: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
@@ -213,7 +260,7 @@ class Channel:
     def retire(self):
         for future in self.pending.values():
             if not future.done():
-                future.set_result((fail("Connection lost; outcome unknown"), ""))
+                future.set_result((fail("Connection lost; outcome unknown"), "", None))
 
 
 class Router:
@@ -236,7 +283,7 @@ class Router:
             return link
         return None
 
-    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, scoped=False):
+    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, scoped=False, inventory=None):
         tid = tunnel.id
         if (
             not metadata.name.isprintable()
@@ -249,7 +296,7 @@ class Router:
         if not isinstance(version, str) or len(version) > 64:
             await ws.close(code=4400)
             return
-        channel = Channel(ws, tunnel.credential_generation, version, scoped=scoped)
+        channel = Channel(ws, tunnel.credential_generation, version, scoped=scoped, inventory=console_inventory(inventory))
         active = self.active.get(tid)
         if not active or active.websocket is not ws:
             return
@@ -269,6 +316,7 @@ class Router:
                     if not isinstance(version, str) or len(version) != 64:
                         break
                     channel.version = version
+                    channel.inventory = console_inventory(message.get("inventory"))
                     channel.metadata.clear()
                     continue
                 if not isinstance(message.get("id"), str):
@@ -288,7 +336,11 @@ class Router:
                         result = fail("Host busy")
                 except KeyError, ValueError:
                     result = fail("Invalid host response")
-                future.set_result((result, tag))
+                service = message.get("service")
+                resources = (channel.inventory or {}).get("resources", [])
+                if not any(r["kind"] == "mcp" and r["path"] == service for r in resources):
+                    service = None
+                future.set_result((result, tag, service))
         finally:
             if self.channels.get(tid) is channel:
                 del self.channels[tid]
@@ -409,6 +461,7 @@ class Router:
         future = asyncio.get_running_loop().create_future()
         channel.pending[token] = future
         outcome = "error"
+        service = None
         try:
             async with asyncio.timeout(
                 self.settings.request_execution_timeout_seconds or 130
@@ -432,7 +485,7 @@ class Router:
                             "tag": cached[0] if cached else "",
                         }
                     )
-                result, tag = await future
+                result, tag, service = await future
                 if (await self.keys.routes(principal)).get(host) != row or self.current(
                     row
                 ) is not channel:
@@ -465,6 +518,8 @@ class Router:
         finally:
             channel.pending.pop(token, None)
             await self.keys.count(row["connector_id"], outcome)
+            if service:
+                await self.keys.count_service(row["connector_id"], service, outcome)
 
 
 def output_mode(command: str) -> tuple[str, bool]:

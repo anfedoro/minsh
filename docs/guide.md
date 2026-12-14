@@ -470,9 +470,27 @@ this option only with trusted commands that support a second instance.
 
 ## Connect a chat
 
+Open **Hosts → Resources** to see a connected client's platform, virtual
+mounts, local path rules and allowed tools. The server keeps this view
+in memory for the current connection. Refresh after editing the local
+configuration or discovering a service. Tool availability reflects the
+last observed catalog. Opening the dashboard does not start providers or
+browse files. Use public-safe mount names and descriptions. The server
+stores daily counts and shows seven-day totals by host and service. Service counters
+measure tool requests, including accepted background requests. They
+exclude discovery and help. **Recent access changes** shows the last 50
+grant, key and revocation events without raw keys or command arguments.
+
 Create a separate named key per integration under **API keys**. Select
-the authorized hosts for that key. **A key with no hosts has no host
-access.** Edit the selection later with **Save access**. Copy the secret
+a host, then check the desired folder operations or individual tools.
+For a subtree, add a path such as `workspace/reports` and select its
+permissions. A blank subpath rule denies access there. To search text,
+grant List, Read and Search. A key with no hosts has no host access.
+Choose **Save access** to update an existing key. A legacy host grant
+continues to cover future locally allowed resources until you replace
+it with explicit rules. The owner API retains host-wide assignment
+for older callers that explicitly select a host without a rules map.
+Copy the secret
 at creation. Configure Streamable HTTP at `/` or `/mcp` using
 `Authorization: Bearer <key>`. An integration requiring OAuth cannot
 connect directly. Revoking a key prevents all further MCP requests with
@@ -686,8 +704,10 @@ by the server.
 Back up the database while the server is stopped. Preserve the existing
 client binary, state and TOML separately. Use the new shell-capable client
 and server together. Convert old `[[services]]` entries to explicit MCP
-mounts and confirm host selections for existing keys. Previous keys start
-with no grants. Finish old server jobs before switching. Test using a
+mounts and confirm host selections for existing keys. Keys that predate
+host assignments start with no grants. Existing host assignments are
+preserved. Restore a matching pre-upgrade backup before downgrading.
+Older servers cannot enforce resource restrictions. Finish old server jobs before switching. Test using a
 separate installation first. Keep the previous pair for rollback and
 follow the [restore procedure](#restore-an-offline-backup) if the current
 database cannot be used. Never run `init --wipe`

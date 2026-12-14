@@ -121,7 +121,8 @@ the machine. Keep the terminal open while using the client.
 
 ## Connect a chat
 
-In **API keys**, select the hosts for this chat and create a key.
+In **API keys**, select a host, choose the folder permissions or MCP tools
+for this chat, and create a key.
 Copy it now. MINSH shows it once.
 
 In Open WebUI or another MCP client, add a **Streamable HTTP** server.

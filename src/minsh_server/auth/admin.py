@@ -82,7 +82,7 @@ def encode_rules(rules):
 
 
 def mount_admin(
-    app: FastAPI, owners: OwnerStore, devices, keys, waiter, limiter, invalidate
+    app: FastAPI, owners: OwnerStore, devices, keys, waiter, limiter, invalidate, router=None
 ):
     ceremonies = Passkeys(owners)
     login_limit = EnrollmentRateLimiter()
@@ -125,7 +125,7 @@ def mount_admin(
             hosts = await rows(
                 db,
                 """SELECT connector_id AS id, device_name AS name, alias, device_description AS description,
-                                  status, runtime_status AS runtime FROM connectors JOIN tunnels USING(connector_id)
+                                  tunnel_id, credential_generation, status, runtime_status AS runtime FROM connectors JOIN tunnels USING(connector_id)
                                   LEFT JOIN minsh_aliases USING(connector_id)
                                   WHERE owner_principal_id=? ORDER BY device_name""",
                 (principal,),
@@ -153,13 +153,34 @@ def mount_admin(
                 GROUP BY connector_id,outcome""",
                 (principal,),
             )
+            services = await rows(
+                db,
+                """SELECT connector_id,service,outcome,SUM(calls) AS calls FROM minsh_service_counts
+                JOIN connectors USING(connector_id) WHERE owner_principal_id=? AND day>=date('now','-6 days')
+                GROUP BY connector_id,service,outcome""", (principal,),
+            )
+            history = await rows(
+                db, """SELECT created,action,target,host FROM minsh_access_history
+                WHERE principal=? ORDER BY rowid DESC LIMIT 50""", (principal,),
+            )
+
+            def host_state(host):
+                channel = router.current(host) if router and host["status"] == "ACTIVE" else None
+                info = dict(host)
+                del info["tunnel_id"], info["credential_generation"]
+                info["inventory"] = channel.inventory if channel else None
+                info["scoped"] = bool(channel and channel.scoped)
+                info["services"] = [dict(s) for s in services if s["connector_id"] == host["id"]]
+                return info
+
             return JSONResponse(
                 {
                     "mode": "admin",
+                    "history": list(map(dict, history)),
                     "endpoint": owners.origin + "/",
                     "hosts": [
                         dict(
-                            h,
+                            host_state(h),
                             usage={
                                 u["outcome"]: u["calls"]
                                 for u in usage
@@ -235,6 +256,7 @@ def mount_admin(
             if not session:
                 raise HTTPException(401, "Please sign in again.")
             principal = session[0]
+            events = []
             if action == "logout":
                 await db.execute(
                     "DELETE FROM admin_sessions WHERE digest=?", (_digest(cookie),)
@@ -253,6 +275,7 @@ def mount_admin(
                     key, raw = await keys.create_in(db, principal, label(data))
                     target = key.key_id
                     output = {"key": raw}
+                    events.append(("create-key", ""))
                 elif not await one(
                     db,
                     "SELECT 1 FROM minsh_auth_keys WHERE key_id=? AND principal_id=? AND revoked_at IS NULL",
@@ -273,20 +296,27 @@ def mount_admin(
                     (target,),
                 )
                 previous = {r["connector_id"] for r in existing}
+                # Old console versions omit the entire map. The resource editor
+                # must never silently turn a missing rule into a new broad grant.
+                if "rules" in data and set(selected) - previous - set(limits):
+                    raise HTTPException(400, "Refresh and choose permissions for every new host.")
                 for row in existing:
                     host = row["connector_id"]
                     if host in limits and limits[host] != row["rules"]:
+                        events.append(("change-rules", host))
                         await db.execute(
                             """UPDATE minsh_host_grants SET rules=?,grant_id=hex(randomblob(16))
                                WHERE key_id=? AND connector_id=?""",
                             (limits[host], target, host),
                         )
                 for host in previous - set(selected):
+                    events.append(("remove-access", host))
                     await db.execute(
                         "DELETE FROM minsh_host_grants WHERE key_id=? AND connector_id=?",
                         (target, host),
                     )
                 for host in set(selected) - previous:
+                    events.append(("grant-rules" if host in limits else "grant-host", host))
                     await db.execute(
                         """INSERT INTO minsh_host_grants(key_id,connector_id,grant_id,rules)
                         VALUES(?,?,hex(randomblob(16)),?)""",
@@ -330,6 +360,15 @@ def mount_admin(
                         raise HTTPException(400, "Invalid or expired code.")
             else:
                 raise HTTPException(404, "Unknown operation.")
+            if action in ("revoke-key", "revoke-host", "delete-host"):
+                events.append((action, ""))
+            if events:
+                await db.executemany(
+                    "INSERT INTO minsh_access_history VALUES(?,?,?,?,?)",
+                    [(principal, _now().isoformat(), event, target, host) for event, host in events],
+                )
+                await db.execute("""DELETE FROM minsh_access_history WHERE rowid NOT IN
+                    (SELECT rowid FROM minsh_access_history ORDER BY rowid DESC LIMIT 500)""")
         if action == "approve":
             await waiter.notify(approved.enrollment_id)
         if action == "revoke-host":

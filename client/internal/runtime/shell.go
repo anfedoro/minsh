@@ -104,7 +104,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		return conn.Write(deadline, body)
 	}
 	version := engine.TreeVersion()
-	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": 1, "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
+	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": 1, "inventory": engine.Inventory(), "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
 		return err
 	}
 	timeout, stop := context.WithTimeout(ctx, 15*time.Second)
@@ -124,7 +124,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		versionMu.Lock()
 		defer versionMu.Unlock()
 		if next := engine.TreeVersion(); next != version {
-			if err := send(map[string]string{"type": "invalidate", "version": next}); err != nil {
+			if err := send(map[string]any{"type": "invalidate", "version": next, "inventory": engine.Inventory()}); err != nil {
 				return err
 			}
 			version = next
@@ -186,6 +186,9 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 				r = engine.Execute(request, msg.Caller, msg.Command)
 			}
 			reply := map[string]any{"type": "result", "id": msg.ID, "result": r}
+			if name := engine.ServiceName(msg.Command); name != "" {
+				reply["service"] = name
+			}
 			if tag := engine.MetadataTag(msg.Command, r); tag != "" {
 				// Order conditional replies with invalidations. Until the server
 				// receives the new version, return the full, freshly checked result.

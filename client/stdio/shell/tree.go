@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -99,7 +100,7 @@ func (e *Engine) read(ctx context.Context, who string, c command, o options) (*r
 			}
 		}
 		slices.Sort(lines)
-		return text(e.description+"\n"+strings.Join(lines, "\n")+"\nAppend --json to any command or pipeline for structured output. List SERVICE.mcp/bin to discover tools. Use the full path with --help. For PDF metadata use cat FILE.pdf. If truncated, continue or narrow the search. Verify stale index claims against current files.", nil), nil
+		return text(runtime.GOOS+"/"+runtime.GOARCH+" "+e.description+"\n"+strings.Join(lines, "\n")+"\nAppend --json to any command or pipeline for structured output. List SERVICE.mcp/bin to discover tools. Use the full path with --help. For PDF metadata use cat FILE.pdf. If truncated, continue or narrow the search. Verify stale index claims against current files.", nil), nil
 	}
 	v := e.volumes[p[1]]
 	if v == nil {

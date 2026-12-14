@@ -31,6 +31,7 @@ type catalog struct {
 
 type service struct {
 	generation atomic.Uint64
+	observed   atomic.Pointer[map[string]bool]
 	last       [32]byte
 	policy     *supervisor.Endpoint
 	mu         sync.Mutex
@@ -53,6 +54,7 @@ func (s *service) disconnectLocked() {
 	}
 	s.session.Close()
 	s.session = nil
+	s.observed.Store(nil)
 	s.generation.Add(1)
 }
 
@@ -84,7 +86,7 @@ func (s *service) snapshot(ctx context.Context) (*catalog, error) {
 			cmd.Env = append(cmd.Env, "HOME="+h)
 		}
 		client := mcp.NewClient(&mcp.Implementation{Name: "minsh", Version: "1"}, &mcp.ClientOptions{
-			ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { s.generation.Add(1) },
+			ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { s.observed.Store(nil); s.generation.Add(1) },
 		})
 		sess, err := connectProvider(ctx, client, cmd)
 		if err != nil {
@@ -130,7 +132,12 @@ func (s *service) snapshot(ctx context.Context) (*catalog, error) {
 				return nil, changed
 			}
 			cat.revision = sha256.Sum256(b)
-			if s.last != cat.revision {
+			if s.last != cat.revision || s.observed.Load() == nil {
+				names := make(map[string]bool, len(cat.tools))
+				for name := range cat.tools {
+					names[name] = true
+				}
+				s.observed.Store(&names)
 				s.last = cat.revision
 				s.generation.Add(1)
 			}

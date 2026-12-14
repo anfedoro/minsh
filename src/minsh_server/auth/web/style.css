@@ -72,3 +72,23 @@ small { display: block; margin: .2rem 0 0; font-weight: 400 }
   #key-list li { display: grid; grid-template-columns: minmax(0, 1fr) }
   #key-list button { width: 100% }
 }
+
+summary { cursor: pointer; color: var(--accent); font-weight: 600 }
+.activity, .inventory { margin-top: 1rem; font-size: .9rem }
+.inventory, .resources { border-left: 2px solid var(--line); padding-left: .8rem }
+.inventory div { padding: .3rem 0 }
+.inventory .tool, .inventory .rule { margin-left: 1rem }
+.inventory small { display: inline; margin-left: .6rem }
+.inventory > small { display: block; margin: .4rem 0 }
+.grant-host + .grant-host { border-top: 1px solid var(--line); margin-top: .5rem; padding-top: .5rem }
+.resources .rule, .extra { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; margin: .8rem 0 }
+.resources code { flex: 1 1 100%; overflow-wrap: anywhere }
+.resources label { padding: 0; font-weight: 400 }
+.extra input { flex: 1 1 10rem; width: 0; padding: .4rem .6rem }
+#host-list li { align-items: flex-start }
+#host-list li > div { flex: 1 }
+@media (max-width: 560px) {
+  #host-list li { display: grid; grid-template-columns: minmax(0, 1fr) }
+  .grants { padding: .5rem }
+  .inventory small { display: block; margin-left: 0 }
+}
