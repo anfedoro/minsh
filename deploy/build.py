@@ -57,6 +57,30 @@ def source_archive(root, destination):
             archive.addfile(info, io.BytesIO(data))
 
 
+def build_client(src, output, platform, version, digest):
+    goos, arch = platform.split("/")
+    subprocess.run(
+        [
+            "go",
+            "build",
+            "-mod=readonly",
+            "-trimpath",
+            "-buildvcs=false",
+            "-ldflags",
+            (
+                f"-s -w -X minsh/client/internal/version.Release={version} "
+                f"-X minsh/client/internal/version.SourceSHA256={digest}"
+            ),
+            "-o",
+            output,
+            "./cmd/minsh-client",
+        ],
+        cwd=src / "client",
+        env=dict(tool_environment(), CGO_ENABLED="0", GOOS=goos, GOARCH=arch),
+        check=True,
+    )
+
+
 def build(root, out, platforms):
     if not platforms or set(platforms) - {"linux/amd64", "darwin/arm64"}:
         raise ValueError("Unsupported or empty MINSH_PLATFORMS")
@@ -94,27 +118,8 @@ def build(root, out, platforms):
         )
         shutil.copy(src / "deploy/install-client.sh", stage)
         for platform in sorted(set(platforms)):
-            goos, arch = platform.split("/")
-            subprocess.run(
-                [
-                    "go",
-                    "build",
-                    "-mod=readonly",
-                    "-trimpath",
-                    "-buildvcs=false",
-                    "-ldflags",
-                    (
-                        f"-s -w -X minsh/client/internal/version.Release={version} "
-                        f"-X minsh/client/internal/version.SourceSHA256={digest}"
-                    ),
-                    "-o",
-                    stage / f"minsh-{goos}-{arch}",
-                    "./cmd/minsh-client",
-                ],
-                cwd=src / "client",
-                env=dict(env, CGO_ENABLED="0", GOOS=goos, GOARCH=arch),
-                check=True,
-            )
+            output = stage / ("minsh-" + platform.replace("/", "-"))
+            build_client(src, output, platform, version, digest)
         records = []
         for path in sorted(stage.iterdir()):
             if path.name == ".gitignore":

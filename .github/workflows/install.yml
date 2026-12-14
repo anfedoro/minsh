@@ -1,0 +1,48 @@
+name: Install published clients
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - install
+      - .github/workflows/install.yml
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux or macOS client and validate a local profile
+        if: runner.os != 'Windows'
+        shell: sh
+        run: |
+          export MINSH_BIN_DIR="$RUNNER_TEMP/test bin"
+          sh -c "$(cat install)" minsh-install --stage
+          client="$MINSH_BIN_DIR/minsh"
+          "$client" --version
+          "$client" --config "$RUNNER_TEMP/test.toml" --state-dir "$RUNNER_TEMP/state" init --yes --endpoint http://localhost:3600 --device-name demo
+          "$client" --config "$RUNNER_TEMP/test.toml" --state-dir "$RUNNER_TEMP/state" config validate
+      - name: Install Windows client and validate a local profile
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:MINSH_BIN_DIR = Join-Path $env:RUNNER_TEMP 'test bin'
+          & ([scriptblock]::Create((Get-Content -Raw install))) --stage
+          $client = Join-Path $env:MINSH_BIN_DIR 'minsh.exe'
+          & $client --version
+          if ($LASTEXITCODE) { throw 'Version check failed' }
+          $profileArgs = @('--config', "$env:RUNNER_TEMP\test.toml", '--state-dir', "$env:RUNNER_TEMP\state")
+          & $client @profileArgs init --yes --endpoint http://localhost:3600 --device-name demo
+          if ($LASTEXITCODE) { throw 'Profile creation failed' }
+          & $client @profileArgs config validate

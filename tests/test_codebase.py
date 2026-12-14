@@ -1,4 +1,4 @@
-"""Run the README examples against an isolated Codebase Memory process on Linux."""
+"""Run the user guide examples against an isolated Codebase Memory process on Linux."""
 
 import asyncio
 import json
@@ -10,7 +10,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-README = Path(__file__).resolve().parents[1] / "README.md"
+GUIDE = Path(__file__).resolve().parents[1] / "docs" / "guide.md"
 SERVICE = "/devhost.host/codebase.mcp"
 
 
@@ -70,9 +70,9 @@ async def prepare(tmp):
             {"repo_path": "/workspace/projects/demo", "name": "demo"},
         )
         assert not result.isError, result.content
-    readme = README.read_text()
+    guide = GUIDE.read_text()
     template = (
-        readme.split("## Client configuration\n", 1)[1]
+        guide.split("## Client configuration\n", 1)[1]
         .split("```toml\n", 1)[1]
         .split("```", 1)[0]
     )
@@ -100,7 +100,7 @@ async def check_examples(run):
     assert "index_repository" not in listing
     assert (await run(SERVICE + "/bin/index_repository --help")).isError
 
-    examples = README.read_text().split("```text\nhelp\n", 1)[1].split("```", 1)[0]
+    examples = GUIDE.read_text().split("```text\nhelp\n", 1)[1].split("```", 1)[0]
     lines = [line for line in examples.splitlines() if SERVICE in line]
     outputs = {line: await checked(line) for line in lines}
     search = SERVICE + "/bin/search_graph"

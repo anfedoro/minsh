@@ -24,7 +24,7 @@
 ### Upgrading an earlier MINSH installation
 
 - Back up the database offline. Keep the existing profile and client state.
-  Follow the [upgrade instructions](README.md#upgrade-from-earlier-minsh-builds).
+  Follow the [upgrade instructions](docs/guide.md#upgrade-from-earlier-minsh-builds).
 - Revoking a host now removes all of its chat assignments. Startup clears
   old assignments for hosts that remain revoked. After re-enrollment,
   grant access to the intended API keys again. Previously issued job paths

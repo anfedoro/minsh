@@ -32,7 +32,7 @@ as able to read the shared files and call all allowed tools on those hosts.
 | A chat key was exposed | Revoke that key in **API keys**. Issue a replacement and select its hosts. |
 | A host was lost | Revoke it in **Hosts**. This removes its assignments from every chat key. Review secrets and external services accessible on the host. |
 | A passkey was lost | Use a trusted backup to remove the missing passkey. If locked out and confident there was no compromise, use `recover --reason lost`. |
-| Someone may have accessed the console | From a trusted server terminal, run the [owner recovery procedure](README.md#first-sign-in-and-recovery) with `recover`. Review the hosts before pairing them again. |
+| Someone may have accessed the console | From a trusted server terminal, run the [owner recovery procedure](docs/guide.md#first-sign-in-and-recovery) with `recover`. Review the hosts before pairing them again. |
 | The server or the operating system may be compromised | Isolate the installation. Recover on a trusted machine and rotate affected credentials, including those managed outside MINSH. |
 
 Disconnecting a host cannot undo an operation a provider already accepted.

@@ -2,6 +2,7 @@
 .env.example
 .gitattributes
 .github/workflows/check.yml
+.github/workflows/install.yml
 .gitignore
 .python-version
 CHANGELOG.md
@@ -183,6 +184,7 @@ client/testdata/routes.json
 compose.yaml
 deploy/build.py
 deploy/build.sh
+deploy/build_clients.py
 deploy/check-upgrade.py
 deploy/compose.release.yaml
 deploy/distribution.py
@@ -197,6 +199,11 @@ deploy/package_server.py
 deploy/server.env.example
 deploy/source-files.txt
 deploy/verify.py
+docs/api-key.png
+docs/guide.md
+docs/hosts.png
+docs/maintainers.md
+install
 pyproject.toml
 src/minsh_server/__init__.py
 src/minsh_server/__main__.py
@@ -244,6 +251,7 @@ tests/test_inventory.py
 tests/test_lifecycle_contract.py
 tests/test_mux_call_result.py
 tests/test_openwebui_export.py
+tests/test_public_install.py
 tests/test_registration.py
 tests/test_release_source.py
 tests/test_restore.py

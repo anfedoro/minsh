@@ -277,7 +277,7 @@ if __name__ == "__main__":
         "--codebase",
         type=Path,
         metavar="BINARY",
-        help="Exercise README examples using a trusted local Codebase Memory binary on Linux amd64.",
+        help="Exercise user guide examples using a trusted local Codebase Memory binary on Linux amd64.",
     )
     parser.add_argument(
         "--stage",

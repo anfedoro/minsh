@@ -1,0 +1,120 @@
+#!/bin/sh
+# Copyright 2026 MINSH contributors
+# SPDX-License-Identifier: Apache-2.0
+# MINSH client installer. The PowerShell here-string quotes the POSIX
+# section. The shell's final here-document quotes the PowerShell section.
+echo @'
+' >/dev/null
+set -eu
+fail() { echo "$*" >&2; exit 1; }
+case "$#:${1-}" in
+  0:|1:--setup) stage=no ;;
+  1:--stage) stage=yes ;;
+  *) fail "Use --setup or --stage." ;;
+esac
+base=https://github.com/anfedoro/minsh/releases/download/client-v0.1.0
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) name=minsh-linux-amd64; pin=7d5f025b0e20811c6ae502ec64807071a7b4a353daa42bbfcfdead7c54e9817d ;;
+  Linux-aarch64|Linux-arm64) name=minsh-linux-arm64; pin=265a9178adc321def8912e08ea06ec4bd007024904b24983ca0b34d908d726c3 ;;
+  Darwin-x86_64) name=minsh-darwin-amd64; pin=6afe8a76c62f84cea3e5d37cc5882f93c3902a314a84c79795674d9d6fbe3c59 ;;
+  Darwin-arm64) name=minsh-darwin-arm64; pin=909cbc3265b6b98a0b25f07cd761770f14314bc3c4e36e5286474464d93081e9 ;;
+  *) fail "Unsupported platform. Use Linux or macOS on x64 or ARM64." ;;
+esac
+dest=$HOME/.local/bin
+if [ "$stage" = yes ]; then
+    dest=$dest/next
+else
+    case "$name" in
+      minsh-darwin-*) config="$HOME/Library/Application Support/minsh"; state=$config ;;
+      *) config="${XDG_CONFIG_HOME:-$HOME/.config}/minsh"; state="${XDG_STATE_HOME:-$HOME/.local/state}/minsh" ;;
+    esac
+    for f in "$config/config.toml" "$state/device_identity.json" "$state"/device_identity.pending.*.json "$state/credentials.json"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then fail "Existing MINSH profile preserved. Use --stage for an update."; fi
+    done
+    [ -t 0 ] || fail "Run setup in an interactive terminal."
+fi
+dest=${MINSH_BIN_DIR:-$dest}
+case "$dest" in /*) ;; *) fail "MINSH_BIN_DIR must be absolute." ;; esac
+if [ -e "$dest/minsh" ] || [ -L "$dest/minsh" ]; then fail "Existing minsh preserved in $dest."; fi
+umask 077
+mkdir -p "$dest"
+temp=$(mktemp "$dest/.minsh.XXXXXXXX")
+trap 'rm -f "$temp"' EXIT
+trap 'exit 1' HUP INT TERM
+echo "Downloading $name"
+curl -q --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 --max-time 300 -o "$temp" "$base/$name"
+if command -v sha256sum >/dev/null 2>&1; then
+    sum=$(sha256sum < "$temp")
+else
+    sum=$(shasum -a 256 < "$temp")
+fi
+[ "${sum%% *}" = "$pin" ] || fail "MINSH checksum mismatch."
+chmod 755 "$temp"
+ln "$temp" "$dest/minsh"
+rm -f "$temp"
+trap - EXIT HUP INT TERM
+echo "Installed $dest/minsh"
+if [ "$stage" = no ]; then
+    "$dest/minsh" init
+    "$dest/minsh" config validate
+    "$dest/minsh" login
+    exec "$dest/minsh" run
+fi
+exit 0
+: <<'# End of installer'
+'@ | Out-Null
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:OS -ne 'Windows_NT') { throw 'On Linux and macOS use sh.' }
+    if ($args.Count -gt 1 -or ($args.Count -eq 1 -and $args[0] -notin '--setup','--stage')) {
+        throw 'Use --setup or --stage.'
+    }
+    $stage = $args.Count -eq 1 -and $args[0] -eq '--stage'
+    $base = 'https://github.com/anfedoro/minsh/releases/download/client-v0.1.0'
+    $arch = $env:PROCESSOR_ARCHITEW6432
+    if (!$arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+    switch ($arch) {
+        'AMD64' { $name = 'minsh-windows-amd64.exe'; $pin = 'd5154398fb8b5b2cf52b1a59abf4b84a480578ffb2a23b76deee33a768218dce' }
+        'ARM64' { $name = 'minsh-windows-arm64.exe'; $pin = 'fc294c4084ab441969745334e4ef24b6638c3422ce131b6a56473da54bacef26' }
+        default { throw 'Unsupported Windows platform. Use x64 or ARM64.' }
+    }
+    $profileDir = Join-Path $env:LOCALAPPDATA 'minsh'
+    $dest = Join-Path $profileDir 'bin'
+    if ($stage) {
+        $dest = Join-Path $dest 'next'
+    } else {
+        foreach ($file in 'config.toml','device_identity.json','credentials.json') {
+            if (Test-Path -LiteralPath (Join-Path $profileDir $file)) { throw 'Existing MINSH profile preserved. Use --stage for an update.' }
+        }
+        if (Test-Path (Join-Path $profileDir 'device_identity.pending.*.json')) { throw 'Pending enrollment preserved.' }
+        if ([Console]::IsInputRedirected) { throw 'Run setup in an interactive terminal.' }
+    }
+    if ($env:MINSH_BIN_DIR) {
+        if (![IO.Path]::IsPathRooted($env:MINSH_BIN_DIR)) { throw 'MINSH_BIN_DIR must be absolute.' }
+        $dest = $env:MINSH_BIN_DIR
+    }
+    $bin = Join-Path $dest 'minsh.exe'
+    if (Test-Path -LiteralPath $bin) { throw "Existing minsh preserved in $dest." }
+    [void][IO.Directory]::CreateDirectory($dest)
+    $temp = Join-Path $dest ([IO.Path]::GetRandomFileName())
+    try {
+        Write-Host "Downloading $name"
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $temp -TimeoutSec 300
+        if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -ne $pin) { throw 'MINSH checksum mismatch.' }
+        [IO.File]::Move($temp, $bin)
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+    Write-Host "Installed $bin"
+    if (!$stage) {
+        & $bin init
+        if ($LASTEXITCODE) { throw 'MINSH initialization stopped.' }
+        & $bin config validate
+        if ($LASTEXITCODE) { throw 'MINSH configuration validation failed.' }
+        & $bin login
+        if ($LASTEXITCODE) { throw 'MINSH login stopped.' }
+        & $bin run
+        if ($LASTEXITCODE) { throw 'MINSH exited with an error.' }
+    }
+} @args
+# End of installer
