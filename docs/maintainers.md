@@ -272,7 +272,7 @@ Missing or inconsistent cache counters are reported as unknown.
 
 ## Standalone clients
 
-The [client download](https://github.com/anfedoro/minsh/releases/tag/client-v0.1.0)
+The [client download](https://github.com/anfedoro/minsh/releases/tag/client-v0.1.1)
 contains the cross-platform installer, six binaries and a separate signed
 manifest. Keep these files outside the original server distribution.
 The short commands in the README trust the installer from the project's
@@ -283,7 +283,7 @@ and `SHA256SUMS.sig` to an empty directory.
 
 ```sh
 ssh-keygen -Y verify -f "$HOME/.config/minsh-release/allowed_signers" \
-  -I minsh -n minsh-clients-0.1.0 -s SHA256SUMS.sig < SHA256SUMS
+  -I minsh -n minsh-clients-0.1.1 -s SHA256SUMS.sig < SHA256SUMS
 grep '  install$' SHA256SUMS | sha256sum -c -
 ```
 
@@ -294,22 +294,33 @@ Stop if either check fails. Run `sh ./install --stage` on Linux or macOS,
 or `& ([scriptblock]::Create((Get-Content -Raw .\install))) --stage` in
 PowerShell to download without enrollment. Omit `--stage` for a new host.
 
-To rebuild the standalone clients, use the original signed **server**
-distribution, a trusted signer file and the matching Go toolchain.
-The builder verifies the source distribution and requires byte-for-byte
-agreement with clients already shipped in it. The installer is taken from
-the current checkout so that shipping a new installer does not change the
-client source identity.
+To reproduce client 0.1.1, run the following in a current checkout on
+Linux with Python 3.14 and Go 1.27.1. The repository must contain the
+client release commit. Use a fresh output directory.
 
 ```sh
-python3.14 -m deploy.build_clients dist/download dist/clients \
-  --signers "$HOME/.config/minsh-release/allowed_signers" \
-  --version 0.1.0 --commit f5e37e0ffcf526e0430a4fe6309a23d2894cb2e3
+set -eu
+commit=6f952e6e9f45ead866bd0a9232c3bfb9834b5368
+mkdir -p dist
+mkdir dist/client-src
+git archive "$commit" | tar -xf - -C dist/client-src
+python3.14 - <<'PYTHON'
+from pathlib import Path
+from deploy.build import source_archive
+source_archive(Path("dist/client-src").resolve(), Path("dist/minsh-client-0.1.1.tar.gz"))
+PYTHON
+python3.14 -m deploy.build_clients dist/minsh-client-0.1.1.tar.gz dist/clients \
+  --version 0.1.1 --commit "$commit"
 ```
 
-For a new release, update both download URLs and all six pins in `install`
-from the verified builds, rebuild and review the manifest before signing it
-in the `minsh-clients-VERSION` namespace. Publish the client assets separately
-and keep the main server release marked Latest. The
-[installer workflow](../.github/workflows/install.yml) tests the selected
-binary on each target and validates a local profile without enrolling it.
+The builder compares the complete archive with the Git tree, builds six
+clients and fills in the release URLs and binary hashes in a copy of
+the current installer. Compare the output with the signed manifest.
+When building from a signed server release instead, pass its directory
+as the first argument and supply `--signers` with the trusted signer file.
+
+For a new client release, review the installer and manifest, then sign
+`SHA256SUMS` in the `minsh-clients-VERSION` namespace. Publish the assets
+separately, keep the server release marked Latest and copy the verified
+installer to `install` on main. The [installer workflow](../.github/workflows/install.yml)
+tests each target with a local profile and no enrollment.

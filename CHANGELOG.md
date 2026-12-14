@@ -1,5 +1,13 @@
 # Changelog
 
+## Client 0.1.1
+
+- Use one [installer](README.md#install-the-client) for Linux, macOS and
+  Windows on x64 or ARM64. Each binary has a pinned SHA-256 checksum.
+- Windows now checks profile permissions with access control lists, locks
+  the job store and reads shared files through directory handles.
+- The server stays at 0.1.0. Existing Linux and macOS clients can stay on 0.1.0.
+
 ## 0.1.0
 
 ### First self-hosted release
