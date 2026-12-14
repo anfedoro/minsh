@@ -28,6 +28,7 @@ type InitOptions struct {
 }
 
 type Command struct {
+	Mode, Target   string
 	Name           string
 	ConfigPath     string
 	StateDir       string
@@ -135,6 +136,12 @@ func Parse(args []string) (Command, error) {
 		if err := parseInit(args[1:], &c.Init); err != nil {
 			return Command{}, err
 		}
+		return c, nil
+	case "chmod":
+		if len(args) != 3 || c.ServiceMode {
+			return Command{}, errors.New("usage: minsh chmod +/-MODE MOUNT[/PATH]")
+		}
+		c.Mode, c.Target = args[1], args[2]
 		return c, nil
 	case "login":
 		fs := flag.NewFlagSet("login", flag.ContinueOnError)
@@ -259,6 +266,14 @@ func Execute(ctx context.Context, args []string, runner Runner) error {
 	switch c.Name {
 	case "init":
 		return runner.Init(ctx, c.Init)
+	case "chmod":
+		editor, ok := runner.(interface {
+			Chmod(context.Context, string, string) error
+		})
+		if !ok {
+			return errors.New("local policy editing unavailable")
+		}
+		return editor.Chmod(ctx, c.Mode, c.Target)
 	case "login":
 		return runner.Login(ctx, c.NewDevice)
 	case "status":

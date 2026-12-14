@@ -15,11 +15,12 @@ import (
 
 type volume struct {
 	model.Mount
-	fs  *filesystem.Service
-	svc *service
+	grant map[string]string
+	fs    *filesystem.Service
+	svc   *service
 }
 
-func (v *volume) can(action string) bool { return slices.Contains(v.Permissions, action) }
+func (v *volume) allowed(action string) bool { return slices.Contains(v.Permissions, action) }
 
 func mediaKind(name string) string {
 	switch strings.ToLower(path.Ext(name)) {
@@ -57,7 +58,7 @@ func entry(dir, name, kind, desc string) node {
 }
 
 func (v *volume) list(ctx context.Context, dir, rel string, long bool) ([]node, error) {
-	if !v.can("list") || v.Excluded(rel) {
+	if !v.can("list", rel) || v.Excluded(rel) {
 		return nil, unavailable
 	}
 	entries, e := v.fs.Entries(ctx, rel)
@@ -67,7 +68,8 @@ func (v *volume) list(ctx context.Context, dir, rel string, long bool) ([]node, 
 	excluded := v.ChildExclusions(rel)
 	out := make([]node, 0, len(entries))
 	for _, d := range entries {
-		if !component(d.Name()) || excluded(d.Name()) {
+		child := path.Join(rel, d.Name())
+		if !component(d.Name()) || excluded(d.Name()) || !v.can("list", child) {
 			continue
 		}
 		kind := "file"
@@ -80,7 +82,7 @@ func (v *volume) list(ctx context.Context, dir, rel string, long bool) ([]node, 
 			continue
 		}
 		n := entry(dir, d.Name(), kind, "")
-		if kind == "file" && !v.can(mediaKind(d.Name())) {
+		if kind == "file" && !v.can(mediaKind(d.Name()), child) {
 			n.Actions = nil
 		}
 		if long && kind != "link" {
@@ -97,7 +99,7 @@ func (v *volume) list(ctx context.Context, dir, rel string, long bool) ([]node, 
 
 func (v *volume) cat(ctx context.Context, target, rel string, o options) (*result, error) {
 	kind := mediaKind(rel)
-	if v.Excluded(rel) || !v.can(kind) {
+	if v.Excluded(rel) || !v.can(kind, rel) {
 		return nil, unavailable
 	}
 	switch kind {

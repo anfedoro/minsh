@@ -40,15 +40,16 @@ type ServiceConfig struct {
 
 // Mount is one explicitly granted subtree of the host namespace.
 type Mount struct {
-	Name         string   `toml:"name"`
-	Type         string   `toml:"type"`
-	Path         string   `toml:"path,omitempty"`
-	Description  string   `toml:"description,omitempty"`
-	Instructions string   `toml:"instructions,omitempty"`
-	Permissions  []string `toml:"permissions,omitempty"`
-	Exclude      []string `toml:"exclude,omitempty"`
-	Command      []string `toml:"command,omitempty"`
-	AllowTools   []string `toml:"allow_tools,omitempty"`
+	Rules        map[string]string `toml:"rules,omitempty"`
+	Name         string            `toml:"name"`
+	Type         string            `toml:"type"`
+	Path         string            `toml:"path,omitempty"`
+	Description  string            `toml:"description,omitempty"`
+	Instructions string            `toml:"instructions,omitempty"`
+	Permissions  []string          `toml:"permissions,omitempty"`
+	Exclude      []string          `toml:"exclude,omitempty"`
+	Command      []string          `toml:"command,omitempty"`
+	AllowTools   []string          `toml:"allow_tools,omitempty"`
 }
 
 func (m Mount) Node() string {

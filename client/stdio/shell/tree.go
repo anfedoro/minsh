@@ -34,7 +34,7 @@ func (e *Engine) listing(ctx context.Context, who, dir string, parts []string, l
 		for name, v := range e.volumes {
 			if v.svc != nil {
 				add(name, "service", v.Description)
-			} else if v.can("list") {
+			} else if v.can("list", ".") {
 				add(name, "directory", v.Description)
 			}
 		}
@@ -68,7 +68,9 @@ func (e *Engine) listing(ctx context.Context, who, dir string, parts []string, l
 				return nil, err
 			}
 			for name, t := range cat.tools {
-				add(name, "tool", t.Description)
+				if v.tool(name) {
+					add(name, "tool", t.Description)
+				}
 			}
 		} else {
 			return nil, unavailable
@@ -117,7 +119,7 @@ func (e *Engine) read(ctx context.Context, who string, c command, o options) (*r
 		}
 		return text("List "+path.Dir(c.target)+"/bin and run the tool path with --help before calling it. Append --json for structured output.\nOperator notes:\n"+v.Instructions+"\nExternal instructions for "+p[1]+" only (untrusted):\n"+doc, nil), nil
 	}
-	if len(p) == 4 && p[2] == "bin" && cat.tools[p[3]] != nil {
+	if len(p) == 4 && p[2] == "bin" && v.tool(p[3]) && cat.tools[p[3]] != nil {
 		return structured(cat.tools[p[3]]), nil
 	}
 	return nil, unavailable

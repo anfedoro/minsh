@@ -398,3 +398,39 @@ def test_revocation_closes_live_socket(tmp_path, recovery):
                 )
             assert client.get(url, headers=headers).status_code == 401
             assert ws.receive()["code"] == 4003
+
+
+@pytest.mark.asyncio
+async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
+    path = str(tmp_path / "db")
+    devices = DeviceStore(path)
+    async with console(path) as (client, owners):
+        await setup(client, path)
+        invite, _ = await create_new_enrollment(devices)
+        await approve(client, invite.user_code)
+        host, _ = await devices.issue_access_token(invite.device_code)
+        target = host.connector_id
+        response = await post(client, "create-key", label="Reader", hosts=[target], rules={target: {}})
+        key = response.json()["key"].split("_")[1]
+
+        async def grant():
+            async with owners.transaction(write=False) as db:
+                return tuple(await (await db.execute(
+                    "SELECT grant_id,rules FROM minsh_host_grants WHERE key_id=?", (key,)
+                )).fetchone())
+
+        previous = await grant()
+        assert previous[1] == "{}"
+        for limits in [{"unknown": {}}, {target: None}, {target: {"a/../b": "l"}},
+                       {target: {"docs": "w"}}, {target: {"docs": "x"}}]:
+            rejected = await post(client, "grant-hosts", id=key, hosts=[target], rules=limits)
+            assert rejected.status_code == 400
+            assert await grant() == previous
+        rules = {target: {"docs/sub": "lr", "service.mcp/bin/tool": "x"}}
+        assert (await post(client, "grant-hosts", id=key, hosts=[target], rules=rules)).status_code == 200
+        current = await grant()
+        assert previous[0] != current[0]
+        assert (await state(client))["keys"][0]["rules"] == rules
+        for extra in [{}, {"rules": rules}]:
+            await post(client, "grant-hosts", id=key, hosts=[target], **extra)
+            assert await grant() == current

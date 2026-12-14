@@ -141,7 +141,7 @@ async def test_alias_collision_and_pre_grant_migration(tmp_path):
     assert first == "devhost.host" and second != first
     with sqlite3.connect(path) as db:
         db.execute("ALTER TABLE minsh_host_grants DROP COLUMN grant_id")
-        db.execute("INSERT INTO minsh_host_grants VALUES(?,?)", (meta.key_id, "one"))
+        db.execute("INSERT INTO minsh_host_grants(key_id,connector_id) VALUES(?,?)", (meta.key_id, "one"))
     await store.initialize()
     with sqlite3.connect(path) as db:
         grant = db.execute("SELECT grant_id FROM minsh_host_grants").fetchone()[0]
@@ -243,3 +243,21 @@ def test_output_mode_respects_quotes_and_pipelines():
     assert router.output_mode("cat /x | head -1 --json") == ("cat /x | head -1", True)
     for line in ["cat /x | --json", "grep /x '--json'", r"grep /x word\ --json", "ls /"]:
         assert router.output_mode(line) == (line, False)
+
+
+@pytest.mark.asyncio
+async def test_restricted_grants_never_fall_back_to_old_client(monkeypatch):
+    keys = Grants()
+    rows = await keys.routes(None)
+    rows["dev.host"]["rules"] = '{"docs":"lr"}'
+
+    async def scoped(_):
+        return rows
+
+    monkeypatch.setattr(keys, "routes", scoped)
+    monkeypatch.setattr(router, "current_principal", lambda: SimpleNamespace(key_id="one"))
+    socket = Socket()
+    gateway = router.Router(keys, Settings(), {"link": SimpleNamespace(websocket=socket)})
+    gateway.channels["link"] = router.Channel(socket, 1)
+    assert (await gateway.invoke("ls /dev.host")).isError
+    assert socket.sent.empty()

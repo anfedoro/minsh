@@ -1,0 +1,112 @@
+package shell
+
+import (
+	"minsh/client/internal/config"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestScopedResources(t *testing.T) {
+	p, root, counter := fixture(t)
+	for _, file := range []string{"work/a", "work/b", "work/c", "work/hidden/a", "outside/secret"} {
+		name := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("match "+file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	rules := map[string]string{"docs/work": "lrs", "docs/work/b": "l", "docs/work/hidden": "", "sample.mcp/bin/forbidden": "x"}
+	run := func(line string) *result { return e.ExecuteScoped(t.Context(), "user", line, rules) }
+	for _, line := range []string{"tree /demo.host", "find /demo.host/docs", "grep /demo.host/docs/work match", "grep /demo.host match"} {
+		r := run(line)
+		if r.IsError || strings.Contains(show(r), "secret") || strings.Contains(show(r), "outside") || strings.Contains(show(r), "hidden") || strings.Contains(show(r), "match work/b") || strings.Contains(show(r), "/bin/search") {
+			t.Fatal(line, show(r))
+		}
+	}
+	if r := show(run("grep /demo.host/docs/work match")); !strings.Contains(r, "match work/c") || !strings.Contains(r, "match work/a") {
+		t.Fatal(r)
+	}
+	for _, line := range []string{"ls /demo.host/sample.mcp/bin", "cat /demo.host/docs/work/b", "head /demo.host/docs/work/b", "cat /demo.host/docs/outside/secret", "diff /demo.host/docs/work/a /demo.host/docs/work/b", "nohup grep /demo.host/docs/work/b match", "ls /demo.host/docs/work/hidden", "cat /demo.host/sample.mcp/bin/search", "/demo.host/sample.mcp/bin/search --help", "/demo.host/sample.mcp/bin/search --query test", "/demo.host/sample.mcp/bin/forbidden", "chmod +x sample.mcp/bin/search"} {
+		if !run(line).IsError {
+			t.Fatal("unexpected access", line)
+		}
+	}
+	if _, err := os.Stat(counter); !os.IsNotExist(err) {
+		t.Fatal("unexpected invocation")
+	}
+	if run("cat /demo.host/docs/work/a").IsError {
+		t.Fatal("allowed file unavailable")
+	}
+	job := run("nohup cat /demo.host/docs/work/a")
+	if job.IsError {
+		t.Fatal(show(job))
+	}
+	status := "cat " + job.StructuredContent.(object)["path"].(string) + "/status"
+	if run(status).IsError {
+		t.Fatal("own job inaccessible")
+	}
+	rules["sample.mcp/bin/search"] = "x"
+	if !run(status).IsError || run("/demo.host/sample.mcp/bin/search --help").IsError {
+		t.Fatal("wrong job or tool scope")
+	}
+	if !e.ExecuteScoped(t.Context(), "user", "ls /demo.host", nil).IsError {
+		t.Fatal("missing rules")
+	}
+	if e.Execute(t.Context(), "other", "cat /demo.host/docs/outside/secret").IsError {
+		t.Fatal("mutated shared policy")
+	}
+}
+
+func TestOperatorChmod(t *testing.T) {
+	p, root, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(root, "example"), []byte("value"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(mode, name string) error { return config.Chmod(p.ConfigPath, p.StateDir, mode, name) }
+	for _, args := range [][2]string{{"+x", "docs/example"}, {"+r", "docs/../other"}, {"+r", "docs/.env"}, {"+r", "sample.mcp/bin/search"}, {"+x", "sample.mcp/bin/*"}, {"+z", "docs"}} {
+		if edit(args[0], args[1]) == nil {
+			t.Fatal(args)
+		}
+	}
+	for _, args := range [][2]string{{"-r", "docs/example"}, {"+cw", "docs/example"}, {"-x", "sample.mcp/bin/search"}} {
+		if err := edit(args[0], args[1]); err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	e, err := Open(p, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	for _, line := range []string{"cat /demo.host/docs/example", "/demo.host/sample.mcp/bin/search --help", "cp /demo.host/docs/example /demo.host/docs/b"} {
+		if !e.Execute(t.Context(), "user", line).IsError {
+			t.Fatal(line)
+		}
+	}
+	if err := edit("+r", "docs/example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit("+x", "sample.mcp/bin/search"); err != nil {
+		t.Fatal(err)
+	}
+	if !e.Execute(t.Context(), "user", "ls /demo.host").IsError {
+		t.Fatal("stale policy")
+	}
+	fresh, err := Open(p, "next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if fresh.Execute(t.Context(), "user", "cat /demo.host/docs/example").IsError || fresh.Execute(t.Context(), "user", "/demo.host/sample.mcp/bin/search --help").IsError {
+		t.Fatal("grant not restored")
+	}
+}

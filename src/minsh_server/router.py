@@ -205,6 +205,7 @@ class Channel:
     socket: object
     generation: int
     version: str = ""
+    scoped: bool = False
     pending: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -235,7 +236,7 @@ class Router:
             return link
         return None
 
-    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = ""):
+    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, scoped=False):
         tid = tunnel.id
         if (
             not metadata.name.isprintable()
@@ -248,7 +249,7 @@ class Router:
         if not isinstance(version, str) or len(version) > 64:
             await ws.close(code=4400)
             return
-        channel = Channel(ws, tunnel.credential_generation, version)
+        channel = Channel(ws, tunnel.credential_generation, version, scoped=scoped)
         active = self.active.get(tid)
         if not active or active.websocket is not ws:
             return
@@ -386,6 +387,17 @@ class Router:
         ):
             await self.keys.count(row["connector_id"], "error")
             return fail("Host busy"), "busy"
+        frame = {"type": "request"}
+        if row.get("rules") is not None:
+            if not channel.scoped:
+                return fail("Host upgrade required for restricted access"), "denied"
+            try:
+                rules = json.loads(row["rules"])
+            except (TypeError, ValueError, RecursionError):
+                return fail(), "denied"
+            if not isinstance(rules, dict):
+                return fail(), "denied"
+            frame = {"type": "scoped_request", "rules": rules}
         # Conditional responses are bound to one credential and live socket.
         # Retain hashes of requests only, never raw arguments.
         caller = sha256(f"{principal.key_id}:{row['grant_id']}".encode()).hexdigest()
@@ -409,7 +421,7 @@ class Router:
                         return fail(), "denied"
                     await channel.socket.send_json(
                         {
-                            "type": "request",
+                            **frame,
                             "id": token,
                             "caller": caller,
                             "timeout_seconds": min(

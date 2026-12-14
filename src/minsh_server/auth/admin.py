@@ -58,6 +58,29 @@ def label(data):
     return value
 
 
+def encode_rules(rules):
+    """Only explicit virtual paths and known read operations cross the tunnel."""
+    if not isinstance(rules, dict) or len(rules) > 256:
+        raise HTTPException(400, "Invalid access rules.")
+    canonical = {}
+    for path, mode in rules.items():
+        parts = path.split("/")
+        if (
+            not path.isprintable() or len(path.encode()) > 1024
+            or "\\" in path or ":" in path
+            or any(p in ("", ".", "..") for p in parts)
+            or not isinstance(mode, str)
+        ):
+            raise HTTPException(400, "Invalid resource path.")
+        if mode == "x":
+            if len(parts) != 3 or not parts[0].endswith(".mcp") or parts[1] != "bin":
+                raise HTTPException(400, "Select a specific MCP tool.")
+        elif len(mode) != len(set(mode)) or not set(mode) <= set("lrsip"):
+            raise HTTPException(400, "Invalid permissions.")
+        canonical[path] = "".join(bit for bit in "lrsipx" if bit in mode)
+    return json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
 def mount_admin(
     app: FastAPI, owners: OwnerStore, devices, keys, waiter, limiter, invalidate
 ):
@@ -119,7 +142,7 @@ def mount_admin(
             )
             grants = await rows(
                 db,
-                """SELECT key_id, connector_id FROM minsh_host_grants
+                """SELECT key_id, connector_id, rules FROM minsh_host_grants
                 JOIN minsh_auth_keys USING(key_id) WHERE principal_id=? AND revoked_at IS NULL""",
                 (principal,),
             )
@@ -149,6 +172,11 @@ def mount_admin(
                     "keys": [
                         dict(
                             k,
+                            rules={
+                                g["connector_id"]: json.loads(g["rules"])
+                                for g in grants
+                                if g["key_id"] == k["id"] and g["rules"] is not None
+                            },
                             hosts=[
                                 g["connector_id"]
                                 for g in grants
@@ -217,6 +245,10 @@ def mount_admin(
                     isinstance(item, str) for item in selected
                 ):
                     raise HTTPException(400, "Invalid host selection.")
+                limits = data.get("rules", {})
+                if not isinstance(limits, dict) or not set(limits) <= set(selected):
+                    raise HTTPException(400, "Invalid rule assignment.")
+                limits = {host: encode_rules(value) for host, value in limits.items()}
                 if action == "create-key":
                     key, raw = await keys.create_in(db, principal, label(data))
                     target = key.key_id
@@ -237,10 +269,18 @@ def mount_admin(
                     raise HTTPException(400, "Unknown or revoked host.")
                 existing = await rows(
                     db,
-                    "SELECT connector_id FROM minsh_host_grants WHERE key_id=?",
+                    "SELECT connector_id,rules FROM minsh_host_grants WHERE key_id=?",
                     (target,),
                 )
                 previous = {r["connector_id"] for r in existing}
+                for row in existing:
+                    host = row["connector_id"]
+                    if host in limits and limits[host] != row["rules"]:
+                        await db.execute(
+                            """UPDATE minsh_host_grants SET rules=?,grant_id=hex(randomblob(16))
+                               WHERE key_id=? AND connector_id=?""",
+                            (limits[host], target, host),
+                        )
                 for host in previous - set(selected):
                     await db.execute(
                         "DELETE FROM minsh_host_grants WHERE key_id=? AND connector_id=?",
@@ -248,8 +288,9 @@ def mount_admin(
                     )
                 for host in set(selected) - previous:
                     await db.execute(
-                        "INSERT INTO minsh_host_grants(key_id,connector_id,grant_id) VALUES(?,?,hex(randomblob(16)))",
-                        (target, host),
+                        """INSERT INTO minsh_host_grants(key_id,connector_id,grant_id,rules)
+                        VALUES(?,?,hex(randomblob(16)),?)""",
+                        (target, host, limits.get(host)),
                     )
             elif action == "revoke-key":
                 if not await keys.revoke_in(db, principal, target):

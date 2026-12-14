@@ -395,9 +395,31 @@ filesystem mounts are read-only. An empty `allow_tools` grants no calls.
 Use separate read-only service credentials where possible. New tools
 stay unavailable until explicitly allowed.
 
-Run `minsh config validate` and `minsh config show`. Restart the client
-after changing its configuration. The running process stops accepting
-commands when the policy changes. Restarting interrupts active jobs.
+Run `minsh config validate` and `minsh config show`. Use the local CLI to
+change a mount, a relative file or directory, or one tool in the allowlist.
+
+```sh
+minsh chmod -r workspace/private
+minsh chmod +r workspace/private
+minsh chmod -x mail.mcp/bin/send_mail
+```
+
+The CLI rewrites the private TOML atomically. Formatting and comments
+are lost. Keep a backup. Filesystem modes use `l` (list), `r` (read text),
+`s` (search text, also requires read), `i` (image), and `p` (PDF).
+Create, write and delete bits (`cwd`) are reserved and inert. Only an
+explicit MCP tool can receive `x`. No host directory, including the OS
+temporary directory, is implicitly shared. The most specific relative
+path in a filesystem mount's `rules` table sets the allowed subset,
+for example `rules = { "reports" = "lr", "reports/private" = "" }`.
+Mount permissions and exclusions always apply. API key rules narrow
+this view further and select tools individually. A restricted key needs
+a compatible client. A changed grant starts a fresh job and cursor scope.
+A downstream call already accepted may still complete.
+
+The remote client stops accepting commands on policy change, reloads the
+configuration and reconnects. A reload interrupts active jobs. Restart
+stdio sessions manually. Endpoint changes require verifying enrollment.
 Old job results are bound to the policy under which they were produced.
 Removing and regranting a host creates a new scope for jobs and cursors.
 Changing access to another host preserves the original scope.

@@ -23,6 +23,7 @@ client/internal/cli/cli_test.go
 client/internal/config/config.go
 client/internal/config/config_test.go
 client/internal/config/mount.go
+client/internal/config/permissions.go
 client/internal/credentials/credentials.go
 client/internal/credentials/credentials_test.go
 client/internal/doctor/doctor.go
@@ -168,6 +169,8 @@ client/stdio/shell/lock_unix.go
 client/stdio/shell/lock_windows.go
 client/stdio/shell/options.go
 client/stdio/shell/parse.go
+client/stdio/shell/permissions.go
+client/stdio/shell/permissions_test.go
 client/stdio/shell/platform_test.go
 client/stdio/shell/readops.go
 client/stdio/shell/readops_test.go

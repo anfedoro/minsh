@@ -113,6 +113,8 @@ class ApiKeyStore:
             columns = await (
                 await connection.execute("PRAGMA table_info(minsh_host_grants)")
             ).fetchall()
+            if not any(row["name"] == "rules" for row in columns):
+                await connection.execute("ALTER TABLE minsh_host_grants ADD COLUMN rules TEXT")
             if not any(row["name"] == "grant_id" for row in columns):
                 await connection.execute(
                     "ALTER TABLE minsh_host_grants ADD COLUMN grant_id TEXT"
@@ -154,7 +156,7 @@ class ApiKeyStore:
             rows = await (
                 await db.execute(
                     """
-                SELECT a.alias,c.connector_id,c.device_description,t.tunnel_id,t.credential_generation,g.grant_id
+                SELECT a.alias,c.connector_id,c.device_description,t.tunnel_id,t.credential_generation,g.grant_id,g.rules
                 FROM minsh_auth_keys k JOIN minsh_host_grants g USING(key_id)
                 JOIN connectors c USING(connector_id)
                 JOIN minsh_aliases a USING(connector_id)

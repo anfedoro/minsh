@@ -603,7 +603,10 @@ def create_app(
                     await previous.websocket.close(
                         code=4001, reason="Superseded by a newer connection"
                     )
-            await router.serve(websocket, tunnel, metadata, version)
+            await router.serve(
+                websocket, tunnel, metadata, version,
+                scoped=type(hello.get("permissions")) is int and hello["permissions"] == 1,
+            )
         except WebSocketDisconnect:
             return
         finally:

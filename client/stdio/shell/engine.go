@@ -146,6 +146,11 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 	if c.op == "tree" && c.target == "/" {
 		c.op = "ls"
 	}
+	if len(c.parts) > 2 {
+		if v := e.volumes[c.parts[1]]; v != nil && v.fs != nil && !v.exact(ctx, relative(c.parts)) {
+			return nil, unavailable
+		}
+	}
 	if c.reader != nil {
 		return e.prepareReader(c)
 	}
@@ -155,7 +160,7 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 		}
 		v := e.volumes[c.parts[1]]
 		// A filesystem path never becomes callable, even under a directory named *.mcp/bin.
-		if v == nil || v.Type != "mcp" || v.svc == nil {
+		if v == nil || v.Type != "mcp" || v.svc == nil || !v.tool(c.parts[3]) {
 			return nil, unavailable
 		}
 		return v.svc.prepare(ctx, c, e.current)
@@ -169,7 +174,7 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 			return nil, syntax
 		}
 		v := e.volumes[c.parts[1]]
-		if v == nil || v.fs == nil || !v.can("read") || c.each[0] == "grep" && !v.can("search") {
+		if v == nil || v.fs == nil || !v.can("read", relative(c.parts)) || c.each[0] == "grep" && !v.can("search", relative(c.parts)) {
 			return nil, unavailable
 		}
 		o.kind = "file"
@@ -192,7 +197,7 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 		v := e.volumes[c.parts[1]]
 		if v != nil && v.fs != nil {
 			rel := relative(c.parts)
-			if v.Excluded(rel) || c.op == "cat" && !v.can(mediaKind(rel)) || c.op == "grep" && (!v.can("search") || !v.can("read")) || c.op != "cat" && c.op != "grep" && !v.can("list") {
+			if v.Excluded(rel) || c.op == "cat" && !v.can(mediaKind(rel), rel) || c.op == "grep" && (!v.can("search", rel) || !v.can("read", rel)) || c.op != "cat" && c.op != "grep" && !v.can("list", rel) {
 				return nil, unavailable
 			}
 			if c.op == "cat" && len(c.filters) > 0 && c.filters[0].args[0] != "jq" &&
@@ -206,7 +211,7 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 				}
 				switch {
 				case info.IsDir():
-					if c.op == "cat" || !v.can("list") {
+					if c.op == "cat" || !v.can("list", rel) {
 						return nil, unavailable
 					}
 				case info.Mode().IsRegular():
@@ -258,7 +263,7 @@ func checkVirtualTarget(ctx context.Context, c command, v *volume) error {
 	case len(p) == 2 || len(p) == 3 && p[2] == "bin":
 	case len(p) == 3 && p[2] == "AGENTS.md":
 		file = true
-	case len(p) == 4 && p[2] == "bin":
+	case len(p) == 4 && p[2] == "bin" && v.tool(p[3]):
 		file = true
 		if c.background {
 			cat, err := v.svc.snapshot(ctx)

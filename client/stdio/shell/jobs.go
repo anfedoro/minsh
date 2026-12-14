@@ -322,7 +322,7 @@ func (e *Engine) jobVisible(ctx context.Context, who, id string, snapshots map[*
 			cat, _ = v.svc.snapshot(ctx)
 			snapshots[v.svc] = cat
 		}
-		return cat != nil && cat.tools[p[3]] != nil
+		return v.tool(p[3]) && cat != nil && cat.tools[p[3]] != nil
 	}
 	return true
 }

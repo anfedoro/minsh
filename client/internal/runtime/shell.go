@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"minsh/client/internal/tunnel"
 	"minsh/client/stdio/shell"
 )
@@ -25,12 +26,36 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 	if err != nil {
 		return err
 	}
-	defer engine.Close()
+	defer func() {
+		if engine != nil {
+			engine.Close()
+		}
+	}()
 	if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
 		return errors.New("configuration changed before connecting")
 	}
 	pause := time.Second
 	for ctx.Err() == nil {
+		if engine == nil || !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
+			if engine != nil {
+				engine.Close()
+				engine = nil
+			}
+			engine, err = shell.Open(c.Paths, scope)
+			if err != nil {
+				fmt.Fprintln(out, "MINSH configuration unavailable; waiting for a valid policy")
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(2 * time.Second):
+					continue
+				}
+			}
+			if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
+				return errors.New("endpoint changed; restart and verify enrollment")
+			}
+			pause = time.Second
+		}
 		dial, stop := context.WithTimeout(ctx, 15*time.Second)
 		conn, err := d.Dial(dial)
 		stop()
@@ -79,7 +104,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		return conn.Write(deadline, body)
 	}
 	version := engine.TreeVersion()
-	if err := send(map[string]any{"v": 3, "type": "hello", "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
+	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": 1, "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
 		return err
 	}
 	timeout, stop := context.WithTimeout(ctx, 15*time.Second)
@@ -116,7 +141,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if notify() != nil {
+				if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) || notify() != nil {
 					cancel()
 					return
 				}
@@ -131,9 +156,10 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		}
 		var msg struct {
 			Type, ID, Caller, Command, Tag string
+			Rules                          map[string]string
 			Timeout                        int `json:"timeout_seconds"`
 		}
-		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil || msg.Type != "request" || msg.ID == "" || msg.Caller == "" {
+		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil || (msg.Type != "request" && msg.Type != "scoped_request") || (msg.Type == "request" && msg.Rules != nil) || msg.ID == "" || msg.Caller == "" {
 			return errors.New("unexpected router frame")
 		}
 		select {
@@ -153,7 +179,12 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 			}
 			request, stop := context.WithTimeout(ctx, time.Duration(msg.Timeout)*time.Second)
 			defer stop()
-			r := engine.Execute(request, msg.Caller, msg.Command)
+			var r *mcp.CallToolResult
+			if msg.Type == "scoped_request" {
+				r = engine.ExecuteScoped(request, msg.Caller, msg.Command, msg.Rules)
+			} else {
+				r = engine.Execute(request, msg.Caller, msg.Command)
+			}
 			reply := map[string]any{"type": "result", "id": msg.ID, "result": r}
 			if tag := engine.MetadataTag(msg.Command, r); tag != "" {
 				// Order conditional replies with invalidations. Until the server

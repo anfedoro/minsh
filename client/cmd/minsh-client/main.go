@@ -32,6 +32,11 @@ type runner struct {
 
 const detachedChildEnv = "MINSH_CLIENT_DETACHED_CHILD"
 
+func (r runner) Chmod(_ context.Context, mode, target string) error {
+	p := r.client.Paths
+	return config.Chmod(p.ConfigPath, p.StateDir, mode, target)
+}
+
 func (r runner) Init(_ context.Context, options cli.InitOptions) error {
 	var input io.Reader
 	var closer io.Closer
@@ -218,7 +223,7 @@ func (r runner) serviceConfig() service.Config {
 
 func newClientForCommand(cmd cli.Command, options runtime.Options) (*runtime.Client, error) {
 	switch cmd.Name {
-	case "init", "status", "doctor", "config", "stop":
+	case "init", "chmod", "status", "doctor", "config", "stop":
 		return runtime.NewControl(options), nil
 	case "service":
 		if !cmd.ServiceMode {
@@ -251,6 +256,7 @@ func main() {
   minsh service install|start|status|stop|restart|uninstall
   minsh stdio
   minsh config show|validate
+  minsh chmod +/-MODE MOUNT[/PATH]  (lrsip, reserved cwd, x for SERVICE.mcp/bin/TOOL)
   minsh doctor [--providers]
 Global options before the command: --config FILE --state-dir DIRECTORY`)
 			return

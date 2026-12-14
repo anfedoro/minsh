@@ -992,6 +992,48 @@ mcp.run(transport="stdio")
             assert after["denied"] == usage.get("denied", 0) + 3
             assert after["success"] == usage["success"] + 2
             assert after["error"] == usage["error"] + 4
+            # Exercise live policy replacement and scoped requests over the real tunnel.
+            client[2].write_bytes(valid_policy)
+
+            async def expect_text():
+                async with asyncio.timeout(12):
+                    while True:
+                        response = await run(command)
+                        if not response.isError:
+                            assert response.content[0].text == "Modified file"
+                            return
+                        await asyncio.sleep(0.1)
+
+            await expect_text()
+            for delta in ("-r", "+r"):
+                await asyncio.to_thread(
+                    subprocess.run, client + ["chmod", delta, "workspace/sample.txt"],
+                    check=True, env=env, cwd=tmp_path,
+                )
+                if delta == "-r":
+                    assert (await run(command)).isError
+                    async with asyncio.timeout(12):
+                        while (await run("ls /demo.host")).isError:
+                            await asyncio.sleep(0.1)
+                    assert (await run(command)).isError
+                else:
+                    await expect_text()
+            for mode in ("lr", "l"):
+                await change(
+                    "grant-hosts", id=key.split("_")[1], hosts=[host],
+                    rules={host: {"workspace": mode, "archive.mcp/bin/read_mail": "x"}},
+                )
+                assert (await run(command)).isError == (mode == "l")
+                assert (await run("cat /demo.host/workspace/scan.pdf")).isError
+                assert (await run("ls /demo.host/mail.mcp")).isError
+                assert not (await run("/demo.host/archive.mcp/bin/read_mail --help")).isError
+                if mode == "lr":
+                    new_job = await structured("nohup " + command)
+                    new_path = new_job.structuredContent["path"]
+                    assert not (await run("cat " + new_path + "/status")).isError
+                else:
+                    assert (await run("cat " + new_path + "/status")).isError
+                    assert (await run("kill " + new_path)).isError
             # Stop the client before revocation. Exercise the saved credentials
             # with a valid profile so a local config error cannot pass this test.
             restarted.terminate()

@@ -186,7 +186,7 @@ func (e *Engine) readText(ctx context.Context, scan *filesystem.TextScanner, tar
 		return nil, unavailable
 	}
 	v := e.volumes[parts[1]]
-	if v == nil || v.fs == nil || !v.can("read") || search && !v.can("search") || v.Excluded(relative(parts)) {
+	if v == nil || v.fs == nil || !v.can("read", relative(parts)) || search && !v.can("search", relative(parts)) || !v.exact(ctx, relative(parts)) || v.Excluded(relative(parts)) {
 		return nil, unavailable
 	}
 	r := scan.Scan(ctx, v.fs, []string{relative(parts)}, nil, e.searchWorkers)[0]
@@ -204,7 +204,7 @@ func (e *Engine) prepareReader(c command) (operation, error) {
 		return nil, syntax
 	}
 	v := e.volumes[c.parts[1]]
-	if v == nil || v.fs == nil || !v.can("read") || v.Excluded(relative(c.parts)) || mediaKind(c.target) != "read" {
+	if v == nil || v.fs == nil || !v.can("read", relative(c.parts)) || v.Excluded(relative(c.parts)) || mediaKind(c.target) != "read" {
 		return nil, unavailable
 	}
 	if c.op == "diff" {

@@ -81,9 +81,14 @@ func ValidateMounts(mounts []model.Mount, private ...string) error {
 					}
 				}
 			}
+			for rel, bits := range m.Rules {
+				if !ValidRule(rel, bits) || m.Excluded(rel) {
+					return invalidMode
+				}
+			}
 			for _, p := range m.Permissions {
 				switch p {
-				case "list", "read", "search", "image", "pdf":
+				case "list", "read", "search", "image", "pdf", "create", "write", "delete":
 				default:
 					return fmt.Errorf("invalid permission on mount %q", m.Name)
 				}
@@ -99,7 +104,7 @@ func ValidateMounts(mounts []model.Mount, private ...string) error {
 				}
 			}
 		case "mcp":
-			if m.Path != "" || len(m.Permissions)+len(m.Exclude) != 0 || len(m.Command) == 0 || !filepath.IsAbs(m.Command[0]) {
+			if m.Path != "" || len(m.Rules)+len(m.Permissions)+len(m.Exclude) != 0 || len(m.Command) == 0 || !filepath.IsAbs(m.Command[0]) {
 				return errors.New("MCP mount requires an absolute executable and allow_tools")
 			}
 			for _, a := range m.Command {

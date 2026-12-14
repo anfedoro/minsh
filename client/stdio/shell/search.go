@@ -116,7 +116,11 @@ func (s *searchPage) scan(ctx context.Context, v *volume, p []string, nodes []no
 			if len(names) >= filesystem.SearchBatch || s.scanned+len(names) > 10000 || n.Type != "file" || strings.HasPrefix(n.Name, ".") || mediaKind(n.Name) != "read" {
 				break
 			}
-			names = append(names, path.Join(relative(p[:len(p)-1]), n.Name))
+			next := path.Join(relative(p[:len(p)-1]), n.Name)
+			if !v.can("search", next) || !v.can("read", next) {
+				break
+			}
+			names = append(names, next)
 		}
 		s.pending = s.scanner.Scan(ctx, v.fs, names, s.needle, s.engine.searchWorkers)
 	}
@@ -162,7 +166,7 @@ func (s *searchPage) grep(ctx context.Context, nodes []node, p []string, start i
 	needle := s.needle
 	var first int
 	if v := s.engine.volumes[p[1]]; v != nil && v.fs != nil {
-		if !v.can("search") || !v.can("read") {
+		if !v.can("search", relative(p)) || !v.can("read", relative(p)) {
 			return nil
 		}
 		if kind := mediaKind(n.Name); kind != "read" {
@@ -368,7 +372,7 @@ func (e *Engine) search(ctx context.Context, who string, c command, o options) (
 		v := e.volumes[p[1]]
 		single = (len(p) == 2 && p[1] == "AGENTS.md") || (v != nil && v.svc != nil && (len(p) == 3 && p[2] == "AGENTS.md" || len(p) == 4 && p[2] == "bin"))
 		if v != nil && v.fs != nil {
-			if !v.can("search") || !v.can("read") || v.Excluded(relative(p)) {
+			if !v.can("search", relative(p)) || !v.can("read", relative(p)) || v.Excluded(relative(p)) {
 				return nil, unavailable
 			}
 			info, err := v.fs.Metadata(relative(p))
