@@ -162,9 +162,12 @@ function list(id, items, empty, render) {
       button.className = "danger";
       button.textContent = action;
       bind(button, async () => {
-        const detail = id === "host-list"
-          ? " All API keys will lose access to this host. After re-enrollment, assign it to each key again."
-          : "";
+        let detail = "";
+        if (id === "host-list") {
+          detail = action === "Delete"
+            ? " This removes the registration and usage history for " + item.id + ". To reconnect, run minsh login --new-device and approve a new code."
+            : " All API keys will lose access to this host. After re-enrollment, assign it to each key again.";
+        }
         if (confirm(action + " “" + name + "”?" + detail)) await callback();
       });
       li.append(button);
@@ -173,10 +176,10 @@ function list(id, items, empty, render) {
   }
 }
 
-async function revoke(action, id) {
+async function changeAccess(action, id) {
   await api(action, {id});
   await load();
-  notice("Access revoked.");
+  notice(action === "delete-host" ? "Host deleted." : "Access revoked.");
 }
 
 async function load() {
@@ -200,13 +203,14 @@ async function load() {
     host.alias || host.name, (host.status !== "ACTIVE" ? "Revoked" : host.runtime === "ACTIVE" ? "Online" : "Offline") + " · " + host.id +
       " · Last 7 days: " + (host.usage.success || 0) + " succeeded, " + (host.usage.denied || 0) +
       " denied, " + (host.usage.error || 0) + " failed",
-    host.status === "ACTIVE" && "Revoke", () => revoke("revoke-host", host.id)
+    host.status === "REVOKED" ? "Delete" : host.status === "ACTIVE" && "Revoke",
+    () => changeAccess(host.status === "REVOKED" ? "delete-host" : "revoke-host", host.id)
   ]);
   chooseHosts($("new-grants"), state.hosts);
   updateCreateLabel();
   list("key-list", state.keys, "No active keys.", key => [
     key.label, "Key ID " + key.id + " · " + (key.used ? "Last used " + new Date(key.used).toLocaleString() : "Never used"),
-    "Revoke", () => revoke("revoke-key", key.id), grantForm(state.hosts, key)
+    "Revoke", () => changeAccess("revoke-key", key.id), grantForm(state.hosts, key)
   ]);
   list("passkey-list", state.passkeys, "", key => [
     key.label, "Added " + new Date(key.created).toLocaleString(),

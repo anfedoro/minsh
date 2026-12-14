@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from minsh_server.auth.owner import OwnerError, OwnerStore
 from minsh_server.config import Settings
 from minsh_server.main import create_app
-from minsh_server.models import DeviceMetadata
+from minsh_server.models import DeviceMetadata, EnrollmentMode
 from minsh_server.storage import ApiKeyStore, DeviceStore
 from tests.enrollment_support import create_new_enrollment
 from tests.owner_support import (
@@ -217,6 +217,60 @@ async def test_host_revocation_removes_only_its_grants_and_cleans_old_snapshots(
         assert (await finish(client, auth, await start(client))).status_code == 200
         fresh = (await state(client))["keys"]
         assert len(fresh) == 2 and all(k["hosts"] == hosts[1:] for k in fresh)
+
+
+@pytest.mark.asyncio
+async def test_delete_only_revoked_host_and_require_fresh_enrollment(tmp_path):
+    path = str(tmp_path / "db")
+    devices, keys = DeviceStore(path), ApiKeyStore(path)
+    async with console(path) as (client, owners):
+        auth = await setup(client, path)
+        invite, _ = await create_new_enrollment(devices)
+        await approve(client, invite.user_code)
+        host, token = await devices.issue_access_token(invite.device_code)
+        target = host.connector_id
+        other, _ = await create_new_enrollment(devices)
+        await approve(client, other.user_code)
+        kept, _ = await devices.issue_access_token(other.device_code)
+        created = await post(
+            client, "create-key", label="Chat", hosts=[target, kept.connector_id]
+        )
+        assert created.status_code == 200
+        alias = await keys.assign_alias(target, "dev")
+        await keys.count(target, "success")
+        assert (await post(client, "delete-host", id=target)).status_code == 404
+        assert await devices.authenticate_tunnel(host.tunnel_id, token)
+        assert (await post(client, "revoke-host", id=target)).status_code == 200
+        async with owners.transaction() as db:
+            assert not await owners.delete_revoked_host(db, "another-owner", target)
+        pending = await devices.create_enrollment(
+            mode=EnrollmentMode.REAUTH, target_connector_id=target, key_id=invite.key_id
+        )
+        await post(client, "logout")
+        assert (await post(client, "delete-host", id=target)).status_code == 401
+        assert (await finish(client, auth, await start(client))).status_code == 200
+        assert (await post(client, "delete-host", id=target)).status_code == 200
+        assert (await post(client, "delete-host", id=target)).status_code == 404
+        assert not await devices.lookup_device_code(pending.device_code)
+        assert not await devices.authenticate_tunnel(host.tunnel_id, token)
+        async with owners.transaction(write=False) as db:
+            cursor = await db.execute(
+                """SELECT 1 FROM minsh_counts WHERE connector_id=?
+                   UNION ALL SELECT 1 FROM connectors WHERE connector_id=?""",
+                (target, target),
+            )
+            assert await cursor.fetchone() is None
+
+    async with console(path) as (client, _):
+        assert (await finish(client, auth, await start(client))).status_code == 200
+        assert [h["id"] for h in (await state(client))["hosts"]] == [kept.connector_id]
+        fresh, _ = await create_new_enrollment(devices)
+        assert not await devices.issue_access_token(fresh.device_code)
+        await approve(client, fresh.user_code)
+        replacement, _ = await devices.issue_access_token(fresh.device_code)
+        assert replacement.connector_id != target
+        assert await keys.assign_alias(replacement.connector_id, "dev") == alias
+        assert (await state(client))["keys"][0]["hosts"] == [kept.connector_id]
 
 
 @pytest.mark.asyncio

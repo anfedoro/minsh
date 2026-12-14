@@ -149,6 +149,16 @@ class OwnerStore:
         )
 
     @staticmethod
+    async def _clear_host_access(db, host):
+        # Re-enrollment must not restore prior grants or use an outstanding code.
+        await db.execute("DELETE FROM minsh_host_grants WHERE connector_id=?", (host,))
+        await db.execute(
+            """DELETE FROM enrollments WHERE target_connector_id=? OR
+            candidate_key_id IN (SELECT key_id FROM device_keys WHERE connector_id=?)""",
+            (host, host),
+        )
+
+    @staticmethod
     async def revoke_hosts(db, principal, connector=None):
         revoked = await rows(
             db,
@@ -161,18 +171,28 @@ class OwnerStore:
             (principal, connector, connector),
         )
         for tunnel, generation, host in revoked:
-            # Re-enrolling the same device must not revive prior chat scopes.
-            await db.execute(
-                "DELETE FROM minsh_host_grants WHERE connector_id=?", (host,)
-            )
-            # Cancel both REAUTH and NEW attempts using the same proven device key.
-            await db.execute(
-                """DELETE FROM enrollments WHERE target_connector_id=? OR
-                candidate_key_id IN (SELECT key_id FROM device_keys WHERE connector_id=?)""",
-                (host, host),
-            )
+            await OwnerStore._clear_host_access(db, host)
             await db.execute("INSERT OR REPLACE INTO tunnel_closures VALUES (?,?)", (tunnel, generation))
         return revoked
+
+    @staticmethod
+    async def delete_revoked_host(db, principal, host):
+        # The admin write transaction also serializes us with re-enrollment.
+        if not await one(
+            db,
+            """SELECT 1 FROM connectors JOIN tunnels USING(connector_id)
+               WHERE owner_principal_id=? AND connector_id=?
+               AND status='REVOKED' AND token_digest IS NULL""",
+            (principal, host),
+        ):
+            return False
+        await OwnerStore._clear_host_access(db, host)
+        await db.execute("DELETE FROM minsh_counts WHERE connector_id=?", (host,))
+        await db.execute("DELETE FROM minsh_aliases WHERE connector_id=?", (host,))
+        await db.execute("DELETE FROM device_keys WHERE connector_id=?", (host,))
+        await db.execute("DELETE FROM tunnels WHERE connector_id=?", (host,))
+        await db.execute("DELETE FROM connectors WHERE connector_id=?", (host,))
+        return True
 
     async def pending_closures(self):
         async with self.transaction(write=False) as db:

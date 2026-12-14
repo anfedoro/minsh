@@ -258,6 +258,9 @@ def mount_admin(
                 revoked = await owners.revoke_hosts(db, principal, target)
                 if not revoked:
                     raise HTTPException(404, "Host not found.")
+            elif action == "delete-host":
+                if not await owners.delete_revoked_host(db, principal, target):
+                    raise HTTPException(404, "Revoked host not found. Refresh the host list.")
             elif action in ("preview", "approve"):
                 source = request.client.host if request.client else "unknown"
                 if not limiter.allow_user_code(
