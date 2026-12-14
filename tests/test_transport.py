@@ -139,7 +139,7 @@ class TransportTests(IsolatedAsyncioTestCase):
                 ):
                     await session.initialize()
                     discovered = await session.call_tool(
-                        "minsh", arguments={"command": "ls /"}
+                        "minsh", arguments={"command": "ls / --json"}
                     )
                 _, foreign_key = await key_store.create("other-principal", "Other")
                 client.headers["Authorization"] = f"Bearer {foreign_key}"
@@ -152,7 +152,7 @@ class TransportTests(IsolatedAsyncioTestCase):
                 ):
                     await session.initialize()
                     foreign = await session.call_tool(
-                        "minsh", arguments={"command": "ls /"}
+                        "minsh", arguments={"command": "ls / --json"}
                     )
 
         hosts = [

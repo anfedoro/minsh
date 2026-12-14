@@ -455,6 +455,47 @@ class Router:
             await self.keys.count(row["connector_id"], outcome)
 
 
+def output_mode(command: str) -> tuple[str, bool]:
+    raw = command.rstrip(" \t")
+    if raw.endswith((" --json", "\t--json")):
+        try:
+            last = stages(command)[-1]
+        except ValueError:
+            return command, False
+        if len(last) > 1 and last[-1] == "--json":
+            return raw[:-6].rstrip(" \t"), True
+    return command, False
+
+
+def public_result(result: CallToolResult, as_json: bool) -> CallToolResult:
+    """Format a copy after routing so the cached result keeps its full payload."""
+    if result.isError or any(b.type != "text" for b in result.content):
+        return result
+    data = result.structuredContent
+    content = result.content
+    if as_json:
+        if data is None:
+            data = {"text": "\n".join(b.text for b in content)}
+        elif "start_line" in data and "end_line" in data:
+            data = {**data, "text": "\n".join(b.text for b in content)}
+    if as_json or (not content and data is not None):
+        content = [TextContent(type="text", text=json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True))]
+    elif data and (data.get("truncated") or data.get("continued") or "skipped_media" in data):
+        info = {k: data[k] for k in (
+            "truncated", "continued", "incomplete", "reason", "next_cursor", "next_offset_bytes",
+            "scanned", "text_objects", "skipped_media", "remaining_pages"
+        ) if k in data}
+        if isinstance(data.get("pages"), list):
+            for page in data["pages"]:
+                if isinstance(page, dict) and page.get("next_offset_chars"):
+                    info["next_offset_chars"] = page["next_offset_chars"]
+        content = [*content, TextContent(type="text", text=json.dumps(info, ensure_ascii=False, separators=(",", ":"), sort_keys=True))]
+    out = result.model_copy(update={"content": content, "structuredContent": data if as_json else None})
+    if len(out.model_dump_json().encode()) > 8 << 20:
+        return fail("operation limit exceeded")
+    return out
+
+
 def create_gateway(settings, router):
     streamable_http.EventSourceResponse.DEFAULT_PING_INTERVAL = (
         settings.upstream_keepalive_seconds
@@ -490,6 +531,7 @@ def create_gateway(settings, router):
         ),
     )
     async def minsh(command: str) -> CallToolResult:
-        return await router.invoke(command)
+        line, as_json = output_mode(command)
+        return public_result(await router.invoke(line), as_json)
 
     return server

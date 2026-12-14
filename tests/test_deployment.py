@@ -246,7 +246,7 @@ async def check_replaced_grant(tmp_path, invoke, change, key_id, host):
                 await asyncio.sleep(0.05)
         return marker
 
-    job = await invoke("nohup /demo.host/mail.mcp/bin/read_mail --message regrant")
+    job = await invoke("nohup /demo.host/mail.mcp/bin/read_mail --message regrant --json")
     assert not job.isError
     path = job.structuredContent["path"]
     pid = job.structuredContent["pid"]
@@ -263,10 +263,10 @@ async def check_replaced_grant(tmp_path, invoke, change, key_id, host):
     async with asyncio.TaskGroup() as pending:
         try:
             background = await wait_started("mail")
-            state = await invoke("cat " + path + "/status")
+            state = await invoke("cat " + path + "/status --json")
             assert state.structuredContent["status"] == "running"
             late = pending.create_task(
-                invoke("/demo.host/archive.mcp/bin/read_mail --message regrant")
+                invoke("/demo.host/archive.mcp/bin/read_mail --message regrant --json")
             )
             foreground = await wait_started("archive")
             await change("grant-hosts", id=key_id, hosts=[])
@@ -293,7 +293,7 @@ async def check_replaced_grant(tmp_path, invoke, change, key_id, host):
             await asyncio.sleep(0.05)
     assert background.read_text() == foreground.read_text() == "1"
     await denied_job()
-    fresh = await invoke("/demo.host/archive.mcp/bin/read_mail --message fresh")
+    fresh = await invoke("/demo.host/archive.mcp/bin/read_mail --message fresh --json")
     assert fresh.structuredContent == {"subject": "fresh"}
 
 
@@ -508,6 +508,9 @@ mcp.run(transport="stdio")
             async def run(command):
                 return await session.call_tool("minsh", {"command": command})
 
+            async def structured(command):
+                return await run(command + " --json")
+
             async def start_waiting_job(message):
                 # The initiating chat closes before the next status query.
                 async with (
@@ -527,7 +530,7 @@ mcp.run(transport="stdio")
                     line = (
                         "nohup /demo.host/mail.mcp/bin/read_mail --message " + message
                     )
-                    job = await ephemeral.call_tool("minsh", {"command": line})
+                    job = await ephemeral.call_tool("minsh", {"command": line + " --json"})
                 assert not job.isError
                 path = job.structuredContent["path"]
                 marker = provider.with_suffix(f".{message}.started")
@@ -536,7 +539,7 @@ mcp.run(transport="stdio")
                         break
                     await asyncio.sleep(0.05)
                 assert marker.read_text() == "1"
-                progress = await run("cat " + path + "/progress")
+                progress = await structured("cat " + path + "/progress")
                 assert progress.structuredContent == {"status": "running"}
                 return path, marker
 
@@ -548,10 +551,10 @@ mcp.run(transport="stdio")
 
             tools = (await session.list_tools()).tools
             assert [t.name for t in tools] == ["minsh"]
-            assert "demo.host" not in str((await run("ls /")).structuredContent)
+            assert "demo.host" not in str((await structured("ls /")).structuredContent)
             await change("grant-hosts", id=key.split("_")[1], hosts=[host])
             for _ in range(60):
-                listing = await run("ls /demo.host")
+                listing = await structured("ls /demo.host")
                 if not listing.isError and "workspace" in str(
                     listing.structuredContent
                 ):
@@ -560,9 +563,9 @@ mcp.run(transport="stdio")
             else:
                 pytest.fail("Workspace not available")
             assert (
-                await run("ls /demo.host")
+                await structured("ls /demo.host")
             ).structuredContent == listing.structuredContent
-            page = await run("ls /demo.host --limit 1")
+            page = await structured("ls /demo.host --limit 1")
             cursor = page.structuredContent["next_cursor"]
             resume = "ls /demo.host --limit 1 --cursor " + cursor
             # The diagnostic WSS handshake must leave the active session intact.
@@ -646,10 +649,19 @@ mcp.run(transport="stdio")
                     """echo '{"message":"/beta.host/ | ls"}' | /demo.host/mail.mcp/bin/read_mail""",
                     "cat /demo.host/workspace/.env",
                 ]:
-                    direct = await local.call_tool("minsh", {"command": line})
-                    remote = await run(line)
+                    want_json = (
+                        "scan.pdf" in line or line.startswith("echo ")
+                        or line == "grep /demo.host/workspace workspace --depth 1"
+                    )
+                    request = line + " --json" if want_json else line
+                    direct = await local.call_tool("minsh", {"command": request})
+                    remote = await run(request)
                     assert direct.isError == remote.isError == line.endswith(".env")
-                    assert direct.content == remote.content
+                    if want_json and remote.content[0].type == "text":
+                        for answer in (direct, remote):
+                            assert json.loads(answer.content[0].text) == answer.structuredContent
+                    else:
+                        assert direct.content == remote.content
                     assert direct.structuredContent == remote.structuredContent
                     if line.startswith("grep -E "):
                         assert remote.content[0].text == "1"
@@ -684,7 +696,7 @@ mcp.run(transport="stdio")
                 assert page_results[page] == page_results[piped_page]
                 # OS execute bits do not make a script or a native binary a MINSH tool.
                 folder = "/demo.host/workspace/bin"
-                files = (await run("ls -l " + folder)).structuredContent["entries"]
+                files = (await structured("ls -l " + folder)).structuredContent["entries"]
                 assert {item["name"] for item in files} == {"read_mail", "minsh"}
                 assert all(
                     item["type"] == "file" and "execute" not in item.get("actions", [])
@@ -695,7 +707,7 @@ mcp.run(transport="stdio")
                 assert (
                     not text.isError and text.content[0].text == lookalike.read_text()
                 )
-                before = (await run("ls /demo.host/proc")).structuredContent
+                before = (await structured("ls /demo.host/proc")).structuredContent
                 assert before is not None
                 for path in (script, folder + "/minsh"):
                     for line in (
@@ -712,7 +724,7 @@ mcp.run(transport="stdio")
                         assert (
                             direct.structuredContent is remote.structuredContent is None
                         )
-                assert (await run("ls /demo.host/proc")).structuredContent == before
+                assert (await structured("ls /demo.host/proc")).structuredContent == before
                 assert not lookalike.with_suffix(".called").exists()
                 for line, hint in [
                     (
@@ -743,11 +755,11 @@ mcp.run(transport="stdio")
             for prefix in ("", "echo '{}' | ", "nohup "):
                 assert (await run(prefix + "/demo.host/mail.mcp/bin/send_mail")).isError
             assert not provider.with_suffix(".sent").exists()
-            actual = await run("/demo.host/mail.mcp/bin/read_mail --message test")
+            actual = await structured("/demo.host/mail.mcp/bin/read_mail --message test")
             assert actual.structuredContent == {"subject": "test"}
             assert not lookalike.with_suffix(".called").exists()
             assert (await run("ls /beta.host")).isError
-            assert "beta.host" not in str((await run("ls /")).structuredContent)
+            assert "beta.host" not in str((await structured("ls /")).structuredContent)
             command = "cat /demo.host/workspace/sample.txt"
             result = await run(command)
             assert (
@@ -756,7 +768,7 @@ mcp.run(transport="stdio")
             )
             denied = await run("/demo.host/minsh.mcp/bin/fs.write")
             assert denied.isError and not (workspace / "forbidden").exists()
-            job = await run("nohup " + command)
+            job = await structured("nohup " + command)
             assert not job.isError
             job_path = job.structuredContent["path"]
             await change("grant-hosts", id=key.split("_")[1], hosts=[host, beta])
@@ -801,8 +813,8 @@ mcp.run(transport="stdio")
                     assert first.structuredContent == second.structuredContent
                 active, calls = await start_waiting_job("cancel")
                 try:
-                    own = await run("ls /demo.host/proc")
-                    foreign = await invoke("ls /demo.host/proc")
+                    own = await structured("ls /demo.host/proc")
+                    foreign = await invoke("ls /demo.host/proc --json")
                     assert not own.isError and not foreign.isError
                     for private in (job_path, active):
                         assert private in str(own.structuredContent)
@@ -811,12 +823,12 @@ mcp.run(transport="stdio")
                         for field in ("status", "progress", "result", "stderr"):
                             assert (await invoke(f"cat {private}/{field}")).isError
                         assert (await invoke("kill " + private)).isError
-                    requested = await run("kill " + active)
+                    requested = await structured("kill " + active)
                     assert requested.structuredContent == {
                         "status": "cancellation_requested"
                     }
                     for _ in range(50):
-                        state = await run("cat " + active + "/status")
+                        state = await structured("cat " + active + "/status")
                         if state.structuredContent["status"] == "interrupted":
                             break
                         await asyncio.sleep(0.05)
@@ -836,7 +848,7 @@ mcp.run(transport="stdio")
             # Keep one provider busy while the other exits during a call.
             async with asyncio.TaskGroup() as pending:
                 concurrent = pending.create_task(
-                    run("/demo.host/archive.mcp/bin/read_mail --message parallel")
+                    structured("/demo.host/archive.mcp/bin/read_mail --message parallel")
                 )
                 try:
                     started = archive.with_suffix(".parallel.started")
@@ -862,7 +874,7 @@ mcp.run(transport="stdio")
                     archive.with_suffix(".parallel.release").touch()
             assert concurrent.result().structuredContent == {"subject": "parallel"}
             assert started.read_text() == "1"
-            again = await run("/demo.host/archive.mcp/bin/read_mail --message next")
+            again = await structured("/demo.host/archive.mcp/bin/read_mail --message next")
             assert again.structuredContent == {"subject": "next"}
             refreshed = await run("ls /demo.host/mail.mcp/bin")
             assert not refreshed.isError and "read_mail" in str(refreshed.content)
@@ -883,7 +895,7 @@ mcp.run(transport="stdio")
                     provider.with_suffix(".slow.release").touch()
                     assert (await run("cat " + path + "/result")).isError
                 for _ in range(100):
-                    completed = await run("cat " + path + "/result")
+                    completed = await structured("cat " + path + "/result")
                     if not completed.isError:
                         break
                     await asyncio.sleep(0.1)
@@ -896,7 +908,7 @@ mcp.run(transport="stdio")
                         await wait_healthy(http)
                         async with asyncio.timeout(15):
                             while True:
-                                state = await run("cat " + accepted + "/status")
+                                state = await structured("cat " + accepted + "/status")
                                 if not state.isError:
                                     break
                                 await asyncio.sleep(0.1)
@@ -906,7 +918,7 @@ mcp.run(transport="stdio")
                         provider.with_suffix(".restart.release").touch()
                     async with asyncio.timeout(8):
                         while True:
-                            reply = await run("cat " + accepted + "/result")
+                            reply = await structured("cat " + accepted + "/result")
                             if not reply.isError:
                                 break
                             await asyncio.sleep(0.05)
@@ -938,14 +950,14 @@ mcp.run(transport="stdio")
                 not saved.isError and saved.content[0].text == "Local workspace sample"
             )
             if not proxy:
-                state = await run("cat " + path + "/status")
+                state = await structured("cat " + path + "/status")
                 assert state.structuredContent["status"] == "interrupted"
                 diagnostic = await run("cat " + path + "/stderr")
                 assert "Outcome unknown after restart" in diagnostic.content[0].text
                 assert (await run("cat " + path + "/result")).isError
                 assert marker.read_text() == "1"
             assert (await run(resume)).isError
-            fresh_page = await run("ls /demo.host --limit 1")
+            fresh_page = await structured("ls /demo.host --limit 1")
             resume = (
                 "ls /demo.host --limit 1 --cursor "
                 + fresh_page.structuredContent["next_cursor"]
@@ -1013,7 +1025,7 @@ mcp.run(transport="stdio")
                 for k in (await http.get("/admin/state")).json()["keys"]
             )
             assert (await run(command)).isError
-            assert "demo.host" not in str((await run("ls /")).structuredContent)
+            assert "demo.host" not in str((await structured("ls /")).structuredContent)
             await change("revoke-key", id=key.split("_")[1])
             assert (await chat.post(base + "/")).status_code == 401
             if pilot:

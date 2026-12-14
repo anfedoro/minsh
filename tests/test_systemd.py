@@ -257,7 +257,7 @@ async def exercise(tmp_path, release, scope):
             assert run(*service, "status") == "running"
             await check_read(base, key)
             job = await remote_call(
-                base, key, "nohup cat /beta.host/workspace/demo.txt"
+                base, key, "nohup cat /beta.host/workspace/demo.txt --json"
             )
             result_path = "cat " + job.structuredContent["path"] + "/result"
             async with asyncio.timeout(5):

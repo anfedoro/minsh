@@ -128,7 +128,7 @@ class McpGatewayTests(IsolatedAsyncioTestCase):
                     initialize_result = await session.initialize()
                     tools = await session.list_tools()
                     result = await session.call_tool(
-                        "minsh", arguments={"command": "ls /"}
+                        "minsh", arguments={"command": "ls / --json"}
                     )
                     obsolete = await session.call_tool(
                         "minsh_devices_list", arguments={}

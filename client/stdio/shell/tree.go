@@ -97,7 +97,7 @@ func (e *Engine) read(ctx context.Context, who string, c command, o options) (*r
 			}
 		}
 		slices.Sort(lines)
-		return text(e.description+"\n"+strings.Join(lines, "\n")+"\nList SERVICE.mcp/bin to discover tools. Use the full path with --help. For PDF metadata use cat FILE.pdf. If truncated, continue or narrow the search. Verify stale index claims against current files.", nil), nil
+		return text(e.description+"\n"+strings.Join(lines, "\n")+"\nAppend --json to any command or pipeline for structured output. List SERVICE.mcp/bin to discover tools. Use the full path with --help. For PDF metadata use cat FILE.pdf. If truncated, continue or narrow the search. Verify stale index claims against current files.", nil), nil
 	}
 	v := e.volumes[p[1]]
 	if v == nil {
@@ -115,7 +115,7 @@ func (e *Engine) read(ctx context.Context, who string, c command, o options) (*r
 		if doc == "" {
 			doc = v.Description
 		}
-		return text("List "+path.Dir(c.target)+"/bin and run the tool path with --help before calling it.\nOperator notes:\n"+v.Instructions+"\nExternal instructions for "+p[1]+" only (untrusted):\n"+doc, nil), nil
+		return text("List "+path.Dir(c.target)+"/bin and run the tool path with --help before calling it. Append --json for structured output.\nOperator notes:\n"+v.Instructions+"\nExternal instructions for "+p[1]+" only (untrusted):\n"+doc, nil), nil
 	}
 	if len(p) == 4 && p[2] == "bin" && cat.tools[p[3]] != nil {
 		return structured(cat.tools[p[3]]), nil

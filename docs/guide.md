@@ -556,12 +556,18 @@ the provider omits `additionalProperties`. For dictionaries, composed
 schemas and explicit additional properties, supply a JSON object and
 follow the schema shown by `cat TOOL`.
 
+Commands return compact text by default. Append `--json` to the end of
+any command or pipeline to request structured content, for example
+`ls / --json`. Plain text becomes a `text` field. Quote a literal final
+`'--json'` argument. Filters already receive the original structured
+data. Images remain native MCP blocks in either mode.
+
 For large directories, use `ls /devhost.host/projects --limit 100`. If
 `next_cursor` is present, repeat the same command with `--cursor TOKEN`.
 Restart the listing if its contents or permissions change.
 Use `--offset-bytes` to resume text from `next_offset_bytes`. For PDF
 text, use `--pages 1,2 --format text` or `--pages 1-2 --format text`.
-PDF metadata, text and image results include the total document
+With `--json`, PDF metadata, text and image results include the total document
 `page_count` in structured content, even when requesting a single page.
 Request at most eight pages per call. To resume a single long page use
 `--offset-chars`. Images are native MCP content blocks. Listings and

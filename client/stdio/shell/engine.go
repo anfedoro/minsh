@@ -349,7 +349,8 @@ func (e *Engine) Stdio(ctx context.Context) error {
 			if err != nil || !ok || len(args) != 1 {
 				return failure(syntax), nil
 			}
-			return e.Execute(ctx, "local", line), nil
+			line, asJSON := outputMode(line)
+			return publicResult(e.Execute(ctx, "local", line), asJSON), nil
 		})
 	return server.Run(ctx, localTransport())
 }

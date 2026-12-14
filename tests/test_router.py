@@ -221,3 +221,25 @@ async def test_builtin_help_needs_no_host_and_matches_embedded_copy(monkeypatch)
         router, "current_principal", lambda: SimpleNamespace(key_id=None)
     )
     assert (await gateway.invoke("help")).isError
+
+
+def test_output_projection_preserves_cache_and_continuation():
+    raw = router.CallToolResult(
+        content=[router.TextContent(type="text", text="sample")],
+        structuredContent={"truncated": True, "next_cursor": "more", "entries": [1]},
+    )
+    plain = router.public_result(raw, False)
+    assert plain.structuredContent is None
+    assert plain.content[0].text == "sample"
+    assert json.loads(plain.content[1].text) == {"truncated": True, "next_cursor": "more"}
+    full = router.public_result(raw, True)
+    assert json.loads(full.content[0].text) == full.structuredContent == raw.structuredContent
+    assert raw.content == [router.TextContent(type="text", text="sample")]
+    assert router.public_result(router.fail(), True).isError
+
+
+def test_output_mode_respects_quotes_and_pipelines():
+    assert router.output_mode("ls / --json ") == ("ls /", True)
+    assert router.output_mode("cat /x | head -1 --json") == ("cat /x | head -1", True)
+    for line in ["cat /x | --json", "grep /x '--json'", r"grep /x word\ --json", "ls /"]:
+        assert router.output_mode(line) == (line, False)

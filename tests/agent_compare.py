@@ -232,7 +232,7 @@ allow_tools={compact(names)}
             ]
             direct = list(file_tools())
             for name in names:
-                meta = await invoke(client, "cat " + BIN + name)
+                meta = await invoke(client, "cat " + BIN + name + " --json")
                 if meta.isError or meta.structuredContent.get("name") != name:
                     raise RuntimeError("Fixture catalog mismatch")
                 direct.append(function(meta.structuredContent))

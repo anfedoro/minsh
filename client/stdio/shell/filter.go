@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -409,4 +410,87 @@ func pipeline(r *result, filters []filter) (*result, error) {
 		return nil, limit
 	}
 	return text(out, nil), nil
+}
+
+// Only an unquoted, standalone final flag selects the response format.
+// Keep the original command bytes (including quoting) for the actual parser.
+func outputMode(line string) (string, bool) {
+	raw := strings.TrimRight(line, " \t")
+	if strings.HasSuffix(raw, " --json") || strings.HasSuffix(raw, "\t--json") {
+		parts, err := lex(line)
+		if err == nil {
+			last := parts[len(parts)-1]
+			if len(last) > 1 && last[len(last)-1] == "--json" {
+				return strings.TrimRight(strings.TrimSuffix(raw, "--json"), " \t"), true
+			}
+		}
+	}
+	return line, false
+}
+
+// Projection happens after the pipeline. Retain native MCP media blocks.
+// Explicit JSON has the same value in the text fallback for legacy MCP clients.
+func publicResult(r *result, asJSON bool) *result {
+	if r.IsError {
+		return r
+	}
+	var bodies []string
+	for _, block := range r.Content {
+		t, ok := block.(*mcp.TextContent)
+		if !ok {
+			return r
+		}
+		bodies = append(bodies, t.Text)
+	}
+	out := *r
+	data := r.StructuredContent
+	fields, _ := data.(object)
+	if asJSON {
+		if data == nil {
+			data = object{"text": strings.Join(bodies, "\n")}
+		} else if fields["start_line"] != nil && fields["end_line"] != nil {
+			copy := maps.Clone(fields)
+			copy["text"] = strings.Join(bodies, "\n")
+			data = copy
+		}
+		out.StructuredContent = data
+		out.Content = nil
+	}
+	if asJSON || len(out.Content) == 0 && data != nil {
+		b, err := json.Marshal(data)
+		if err != nil {
+			return failure(incompatible)
+		}
+		out.Content = []mcp.Content{&mcp.TextContent{Text: string(b)}}
+	} else if fields["truncated"] == true || fields["continued"] == true || fields["skipped_media"] != nil {
+		info := object{}
+		for _, k := range []string{"truncated", "continued", "incomplete", "reason", "next_cursor", "next_offset_bytes", "scanned", "text_objects", "skipped_media", "remaining_pages"} {
+			if v, ok := fields[k]; ok {
+				info[k] = v
+			}
+		}
+		if pages, ok := fields["pages"]; ok {
+			b, _ := json.Marshal(pages)
+			var offsets []struct {
+				Page int `json:"page"`
+				Next int `json:"next_offset_chars"`
+			}
+			if json.Unmarshal(b, &offsets) == nil {
+				for _, p := range offsets {
+					if p.Next > 0 {
+						info["next_offset_chars"] = p.Next
+					}
+				}
+			}
+		}
+		b, _ := json.Marshal(info)
+		out.Content = append(slices.Clone(r.Content), &mcp.TextContent{Text: string(b)})
+	}
+	if !asJSON {
+		out.StructuredContent = nil
+	}
+	if !bounded(&out) {
+		return failure(limit)
+	}
+	return &out
 }

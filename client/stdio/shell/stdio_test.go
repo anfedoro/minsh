@@ -3,6 +3,7 @@ package shell
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image/png"
 	"os"
 	"os/exec"
@@ -44,12 +45,12 @@ func TestStdioBinary(t *testing.T) {
 		t.Fatalf("tools %v %v", tools, err)
 	}
 	for _, line := range []string{
-		"ls /", "find /demo.host/docs -name '*.pdf'",
+		"ls /", "ls / --json", "ls /demo.host/docs | head -1 --json", "find /demo.host/docs -name '*.pdf'",
 		"/demo.host/sample.mcp/bin/search --help",
 		`echo '{"query":"Router"}' | /demo.host/sample.mcp/bin/search | jq '.results[].name' | sort | uniq`,
-		"cat /demo.host/docs/scan.pdf",
-		"cat /demo.host/docs/scan.pdf --pages 1 --format text",
-		"cat /demo.host/docs/scan.pdf --pages 2",
+		"cat /demo.host/docs/scan.pdf --json",
+		"cat /demo.host/docs/scan.pdf --pages 1 --format text --json",
+		"cat /demo.host/docs/scan.pdf --pages 2 --json",
 		`echo '{"pages":[2],"format":"image"}' | cat /demo.host/docs/scan.pdf`,
 		"cat /demo.host/docs/scan.pdf --pages 2 --format image",
 		"cat /demo.host/docs/scan.pdf --pages 2 --format png",
@@ -60,6 +61,17 @@ func TestStdioBinary(t *testing.T) {
 		}
 		if r.IsError {
 			t.Fatal(line, show(r))
+		}
+		if line == "ls /" && r.StructuredContent != nil {
+			t.Fatal("duplicate response")
+		}
+		if strings.HasSuffix(line, "--json") && len(r.Content) > 0 {
+			if item, ok := r.Content[0].(*mcp.TextContent); ok {
+				var decoded map[string]any
+				if json.Unmarshal([]byte(item.Text), &decoded) != nil || decoded == nil || r.StructuredContent == nil {
+					t.Fatal(line, "invalid JSON fallback")
+				}
+			}
 		}
 		if strings.Contains(line, "scan.pdf") {
 			metadata, ok := r.StructuredContent.(map[string]any)
@@ -88,5 +100,21 @@ func TestStdioBinary(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestOutputModeProjection(t *testing.T) {
+	for _, line := range []string{"cat /x | --json", "grep /x '--json'", "grep /x word\\ --json", "ls /"} {
+		if raw, flag := outputMode(line); flag || raw != line {
+			t.Fatal(line)
+		}
+	}
+	raw := text("value", object{"start_line": 1, "end_line": 2, "truncated": true, "next_offset_bytes": 5})
+	plain := publicResult(raw, false)
+	if plain.StructuredContent != nil || len(plain.Content) != 2 || !strings.Contains(plain.Content[1].(*mcp.TextContent).Text, "next_offset_bytes") {
+		t.Fatal(plain)
+	}
+	if publicResult(raw, true).StructuredContent.(object)["text"] != "value" || len(raw.Content) != 1 || raw.StructuredContent.(object)["text"] != nil {
+		t.Fatal("changed original response")
 	}
 }
