@@ -197,8 +197,7 @@ On a Linux x64 server with Docker Compose, download and verify
 ```sh
 mkdir minsh-personal && cd minsh-personal
 curl -fLO https://github.com/anfedoro/minsh/releases/download/v0.2.0/minsh-server.tar.gz
-curl -fLO https://github.com/anfedoro/minsh/releases/download/v0.2.0/RELEASE.sha256
-grep '  minsh-server.tar.gz$' RELEASE.sha256 | sha256sum -c - &&
+echo 'eea5ac8e1299bb862cc8df8b83d9043fa4aa2f44465a93555e105e45c6e791d9  minsh-server.tar.gz' | sha256sum -c - &&
   tar -xzf minsh-server.tar.gz && sh load-server.sh && cp server.env.example .env
 ```
 
