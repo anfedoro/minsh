@@ -271,6 +271,17 @@ def mount_admin(
                 if not isinstance(limits, dict) or not set(limits) <= set(selected):
                     raise HTTPException(400, "Invalid rule assignment.")
                 limits = {host: encode_rules(value) for host, value in limits.items()}
+                # Only an explicit selection can replace a restricted grant with NULL.
+                full = data.get("full_access", [])
+                if (
+                    not isinstance(full, list)
+                    or not all(isinstance(host, str) for host in full)
+                    or len(set(full)) != len(full)
+                    or not set(full) <= set(selected) - set(limits)
+                    or ("full_access" in data and "rules" not in data)
+                ):
+                    raise HTTPException(400, "Invalid full access selection.")
+                limits.update(dict.fromkeys(full))
                 if action == "create-key":
                     key, raw = await keys.create_in(db, principal, label(data))
                     target = key.key_id
@@ -303,7 +314,7 @@ def mount_admin(
                 for row in existing:
                     host = row["connector_id"]
                     if host in limits and limits[host] != row["rules"]:
-                        events.append(("change-rules", host))
+                        events.append(("grant-full-access" if limits[host] is None else "change-rules", host))
                         await db.execute(
                             """UPDATE minsh_host_grants SET rules=?,grant_id=hex(randomblob(16))
                                WHERE key_id=? AND connector_id=?""",
@@ -316,7 +327,7 @@ def mount_admin(
                         (target, host),
                     )
                 for host in set(selected) - previous:
-                    events.append(("grant-rules" if host in limits else "grant-host", host))
+                    events.append(("grant-rules" if limits.get(host) is not None else "grant-host", host))
                     await db.execute(
                         """INSERT INTO minsh_host_grants(key_id,connector_id,grant_id,rules)
                         VALUES(?,?,hex(randomblob(16)),?)""",

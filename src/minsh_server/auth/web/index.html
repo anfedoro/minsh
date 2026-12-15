@@ -29,14 +29,14 @@
     </section>
     <div id="dashboard" hidden>
       <h1>Access</h1>
-      <div class="endpoint">MCP endpoint <code id="endpoint"></code> <button class="quiet" id="copy">Copy URL</button></div>
+      <div class="endpoint"><span id="endpoint-label">MCP endpoint</span> <code id="endpoint"></code> <button class="quiet" id="copy">Copy URL</button></div>
       <nav aria-label="Manage access">
         <button data-section="hosts">Hosts</button>
         <button data-section="keys">API keys</button>
         <button data-section="security">Passkeys</button>
       </nav>
       <section id="hosts">
-        <h2>Connect a host</h2>
+        <h2 id="pair-label">Connect a host</h2>
         <p>Enter the eight-digit code shown by the client on your machine.</p>
         <form id="pair">
           <input aria-label="Host code" name="code" placeholder="0000-0000" inputmode="numeric" pattern="[0-9]{4}-?[0-9]{4}" required>
@@ -47,7 +47,7 @@
           <p>Check this name and code against your client before approving.</p>
           <button id="approve">Authorize host</button> <button class="quiet" id="cancel">Cancel</button>
         </div>
-        <div class="heading"><h2>Hosts</h2><button class="quiet" id="refresh">Refresh</button></div>
+        <div class="heading"><h2 id="hosts-label">Hosts</h2><button class="quiet" id="refresh">Refresh</button></div>
         <ul id="host-list"></ul>
         <details class="activity">
           <summary>Recent access changes</summary>
@@ -59,8 +59,10 @@
         </details>
       </section>
       <section id="keys" hidden>
+        <h2 id="keys-label">Active keys</h2>
+        <ul id="key-list"></ul>
         <h2>Create an API key</h2>
-        <p>Use a separate key for each chat. Choose a host and grant specific folder permissions or MCP tools. New keys start with no access.</p>
+        <p>Use a separate key for each integration. Choose access for each host or leave all hosts unchecked to grant access later.</p>
         <form id="create">
           <input aria-label="Key name" name="label" maxlength="80" placeholder="Integration name" required>
           <fieldset class="grants" id="new-grants"></fieldset>
@@ -73,10 +75,9 @@
           <code id="secret"></code>
           <button id="copy-key">Copy key</button> <button class="quiet" id="done">Done</button>
         </div>
-        <h2>Active keys</h2><ul id="key-list"></ul>
       </section>
       <section id="security" hidden>
-        <h2>Add a backup passkey</h2>
+        <h2 id="backup-label">Add a backup passkey</h2>
         <div id="confirm-backup">
           <p>Step 1 of 2. Name the new passkey, then sign in with a passkey you already use for MINSH.</p>
           <form id="backup">
@@ -89,7 +90,7 @@
           <button id="save-backup">Create new passkey</button>
           <button id="cancel-backup" class="quiet">Cancel</button>
         </div>
-        <h2>Sign-in methods</h2><ul id="passkey-list"></ul>
+        <h2 id="methods-label">Sign-in methods</h2><ul id="passkey-list"></ul>
         <p>Lost access? Use the server console and your offline recovery passphrase. By default this also revokes all host connections and API keys.</p>
       </section>
     </div>

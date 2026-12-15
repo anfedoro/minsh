@@ -63,14 +63,39 @@ small { display: block; margin: .2rem 0 0; font-weight: 400 }
 #create, #key-list form { flex-wrap: wrap }
 .grants { flex: 1 1 100%; margin: .5rem 0; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 8px; min-width: 0; font-size: .9rem; font-weight: 400 }
 .grants legend { font-weight: 600 }
-.unassigned legend, #issued-access.unassigned { color: #854500; font-weight: 600 }
+#issued-access.unassigned { color: #854500; font-weight: 600 }
 .grants label { display: flex; align-items: baseline; gap: .5rem; padding: .3rem 0; overflow-wrap: anywhere }
 .grants input { width: auto; flex: none; accent-color: var(--accent) }
-#key-list li { align-items: flex-start }
-#key-list li div { flex: 1 }
+#key-list { margin-bottom: 2rem; border-bottom: 1px solid var(--line) }
+#key-list li { display: block; padding: 0 }
+#key-list summary { display: grid; grid-template-columns: 1rem 1fr auto auto; gap: .75rem; align-items: center; padding: .95rem 0; color: inherit; list-style: none }
+#key-list summary::-webkit-details-marker { display: none }
+#key-list summary::before { content: ""; width: .43rem; height: .43rem; border-right: 2px solid var(--accent); border-bottom: 2px solid var(--accent); transform: rotate(-45deg) }
+#key-list details[open] summary::before { transform: rotate(45deg) }
+#key-list details[open] { padding-bottom: 1rem }
+#key-list summary small { margin: 0 }
+#key-list summary:hover, #key-list details[open] summary { color: var(--accent) }
+#key-list .count { font: 600 .8rem system-ui; color: var(--accent); background: #e4f6ed; border-radius: 2rem; padding: .2rem .65rem }
+#key-list .danger { margin-left: auto }
+.option, .hint, .modes { display: inline-flex; align-items: center }
+.hint { vertical-align: middle; margin-left: .3rem }
+.info { background: transparent; padding: 0; width: 1.6rem; height: 1.6rem; min-height: 0; display: grid; place-items: center; color: var(--accent); font: bold .8rem Georgia, serif }
+.info::before { content: ""; position: absolute; width: 1rem; height: 1rem; border: 1px solid currentColor; border-radius: 50% }
+.info:hover { background: #e4f6ed; border-radius: 50% }
+.tip { position: fixed; z-index: 3; width: min(19rem, 100vw - 24px); padding: .7rem .85rem; background: #122e31; color: white; border-radius: 8px; box-shadow: 0 4px 16px #16343626; font: 400 .88rem/1.45 system-ui; letter-spacing: normal; text-align: left; overflow-wrap: anywhere }
+.modes { gap: .2rem 1rem; flex-wrap: wrap }
+.modes label { font-weight: 500 }
+.modes label:has(:checked) { color: var(--accent); font-weight: 700 }
+.grant-host > div { margin: .2rem 0 .6rem 1.35rem }
+.grant-host > label small { margin: 0 0 0 auto }
 @media (max-width: 560px) {
-  #key-list li { display: grid; grid-template-columns: minmax(0, 1fr) }
-  #key-list button { width: 100% }
+  #key-list summary { grid-template-columns: .8rem 1fr auto; gap: .25rem .4rem }
+  #key-list summary small { grid-column: 2 / -1 }
+  #key-list form > button { width: 100% }
+  .grant-host > div { margin-left: 0 }
+  .grants { width: 100% }
+  #key-list form, #create { grid-template-columns: minmax(0, 1fr) }
+  .info { height: 2rem; width: 2rem }
 }
 
 summary { cursor: pointer; color: var(--accent); font-weight: 600 }

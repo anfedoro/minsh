@@ -102,6 +102,71 @@ function element(tag, text, className) {
   return node;
 }
 
+let tipNumber = 0;
+let activeTip;
+
+function closeTip() {
+  if (activeTip) activeTip.hidden = true;
+  activeTip = null;
+}
+
+function hint(title, message) {
+  const wrap = element("span", "", "hint");
+  const button = element("button", "i", "info");
+  const tip = element("span", message, "tip");
+  tip.hidden = true;
+  tip.id = "tip-" + ++tipNumber;
+  tip.setAttribute("role", "tooltip");
+  button.type = "button";
+  button.setAttribute("aria-label", "About " + title);
+  button.setAttribute("aria-describedby", tip.id);
+  wrap.append(button, tip);
+  const show = () => {
+    closeTip();
+    activeTip = tip;
+    tip.hidden = false;
+    const rect = button.getBoundingClientRect();
+    const left = Math.min(rect.left, innerWidth - tip.offsetWidth - 12);
+    tip.style.left = Math.max(12, left) + "px";
+    tip.style.top = (rect.bottom + tip.offsetHeight + 10 < innerHeight
+      ? rect.bottom + 5 : Math.max(8, rect.top - tip.offsetHeight - 5)) + "px";
+  };
+  wrap.addEventListener("pointerenter", event => {
+    if (event.pointerType === "mouse") show();
+  });
+  wrap.addEventListener("pointerleave", event => {
+    if (event.pointerType === "mouse" && activeTip === tip) closeTip();
+  });
+  button.addEventListener("focus", () => {
+    if (button.matches(":focus-visible")) show();
+  });
+  button.addEventListener("blur", () => { if (activeTip === tip) closeTip(); });
+  button.addEventListener("click", event => {
+    if (event.pointerType === "touch" && activeTip === tip) closeTip();
+    else show();
+  });
+  return wrap;
+}
+
+document.addEventListener("pointerdown", event => {
+  if (!event.target.closest(".hint")) closeTip();
+});
+document.addEventListener("keydown", event => { if (event.key === "Escape") closeTip(); });
+window.addEventListener("resize", closeTip);
+window.addEventListener("scroll", closeTip);
+
+for (const [id, message] of Object.entries({
+  "endpoint-label": "Paste this URL into your chat’s Streamable HTTP settings. Use a separate API key as its bearer token.",
+  "pair-label": "Use the code from minsh login. Review the host name before authorizing it. A new host needs a separate assignment under API keys.",
+  "hosts-label": "Offline hosts keep their assignments. Revoke disconnects a host and removes access for all keys. Delete removes its registration and usage history.",
+  "keys-label": "Open a key to edit each host. Save access applies changes. Changing a host’s permissions starts a new job history for that key. Revoking a key disables it everywhere.",
+  "backup-label": "First confirm with an existing passkey. Then register the new device or security key in the second prompt.",
+  "methods-label": "Passkeys sign you into the owner console. Removing one prevents future sign-ins with it. Keep a second passkey for recovery."
+})) {
+  const label = $(id);
+  label.append(hint(label.textContent, message));
+}
+
 function check(parent, title, checked) {
   const label = element("label", "");
   const input = document.createElement("input");
@@ -117,7 +182,9 @@ function inventoryPanel(host) {
   const inventory = host.inventory;
   panel.append(element("summary", inventory ? "Resources · " + inventory.os + "/" + inventory.arch : "Resources"));
   if (!inventory || inventory.truncated) {
-    panel.append(element("small", inventory ? "Inventory exceeds the display limit." : "No live inventory. Connect a current client and refresh."));
+    panel.append(element("small", inventory ? "Inventory exceeds the display limit." :
+      host.runtime === "ACTIVE" ? "Online, but no resource list was reported. Update the MINSH client and refresh." :
+      "Connect this host and refresh to see its resources."));
   } else {
     if (!inventory.resources.length) panel.append(element("small", "No resources shared."));
     for (const item of inventory.resources) {
@@ -133,7 +200,9 @@ function inventoryPanel(host) {
       if (detail) row.append(element("small", detail));
       panel.append(row);
     }
-    panel.append(element("small", "Local limits apply. Create, write and delete are inactive. Tool status updates after discovery."));
+    const note = element("small", "Local permissions");
+    note.append(hint("local permissions", "l lists entries, r reads text, s searches, i opens images and p opens PDFs. Create (c), write (w) and delete (d) are inactive. Tool status reflects the last discovery on this host."));
+    panel.append(note);
   }
   for (const count of host.services || []) {
     panel.append(element("small", count.service + " · " + count.outcome + " · " + count.calls + " requests in 7 days"));
@@ -142,6 +211,14 @@ function inventoryPanel(host) {
 }
 
 const fileActions = {l: "List", r: "Read", s: "Search", i: "Images", p: "PDF"};
+const actionHelp = {
+  l: "Show file and folder names. Listing alone does not grant access to file contents.",
+  r: "Read text files. Images and PDF documents have separate permissions.",
+  s: "Find text inside files. Also select Read, and select List for folder searches.",
+  i: "Open supported image files, including PNG and JPEG.",
+  p: "Read PDF text and metadata or render pages as images.",
+  x: "Call this MCP tool. A tool can change external data even when file access is read-only."
+};
 
 function resourceEditor(parent, host, saved) {
   const grid = element("div", "", "resources");
@@ -152,10 +229,13 @@ function resourceEditor(parent, host, saved) {
     const row = element("div", "", "rule");
     row.append(element("code", path));
     const bits = [];
-    const current = saved[path] || "";
+    const current = Object.hasOwn(saved, path) ? saved[path] : "";
     for (const [bit, title] of Object.entries(tool ? {x: "Execute"} : fileActions)) {
       if (!mode.includes(bit) && !current.includes(bit)) continue;
-      const input = check(row, title, current.includes(bit));
+      const option = element("span", "", "option");
+      const input = check(option, title, current.includes(bit));
+      option.append(hint(title, actionHelp[bit]));
+      row.append(option);
       bits.push([input, bit]);
     }
     if (!bits.length) row.append(element("small", "No active permissions"));
@@ -166,7 +246,7 @@ function resourceEditor(parent, host, saved) {
         paths.delete(path);
         row.remove();
       });
-      row.append(inherit);
+      row.append(inherit, hint("Inherit parent", "Remove this path’s override. After saving, the closest parent rule applies, which may restore access."));
     }
     paths.set(path, bits);
     grid.append(row);
@@ -195,7 +275,7 @@ function resourceEditor(parent, host, saved) {
       field.value = "";
     });
     const extra = element("div", "", "extra");
-    extra.append(field, button);
+    extra.append(field, button, hint("Add path", "Enter a virtual path such as home/projects. The new rule replaces its parent permissions. Leave all options unchecked to block this path."));
     parent.append(extra);
   }
   parent.append(grid);
@@ -210,45 +290,76 @@ function resourceEditor(parent, host, saved) {
 }
 
 function chooseHosts(panel, hosts, key = {hosts: []}) {
-  panel.replaceChildren(element("legend", "Host access"));
+  const title = element("legend", "Host access");
+  title.append(hint("Host access", "Select hosts this key can use. Unchecking a host removes this key’s access when you save. Other keys stay unchanged."));
+  panel.replaceChildren(title);
   const editors = [];
   for (const host of hosts.filter(h => h.status === "ACTIVE")) {
     const granted = key.hosts.includes(host.id);
-    const legacy = granted && !Object.hasOwn(key.rules || {}, host.id);
+    const wasFull = granted && !Object.hasOwn(key.rules || {}, host.id);
     const group = element("div", "", "grant-host");
-    const box = check(group, (host.alias || host.name) + " · " + host.id, granted);
+    const name = host.alias || host.name;
+    const box = check(group, name, granted);
     box.name = "hosts";
     box.value = host.id;
+    box.parentElement.append(element("small", host.runtime === "ACTIVE" ? "Online" : "Offline"));
     const body = element("div", "");
-    const keep = legacy && check(body, "Keep existing access to all locally permitted resources", true);
+    const modes = element("div", "", "modes");
+    modes.setAttribute("role", "radiogroup");
+    modes.setAttribute("aria-label", name + " access");
+    function mode(title, checked, help) {
+      const option = element("span", "", "option");
+      const input = check(option, title, checked);
+      input.type = "radio";
+      input.defaultChecked = checked;
+      input.name = "mode-" + host.id;
+      option.append(hint(title, help));
+      modes.append(option);
+      return input;
+    }
+    const full = mode("Full access", wasFull, "Use every resource allowed by the local client, including future additions. Saving Full access replaces custom rules. Local restrictions always apply.");
+    mode("Custom access", !wasFull, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
     const editor = element("div", "");
-    editor.append(element("small", "A more specific path replaces its parent rule. No boxes on a subpath denies it. The client always enforces local restrictions."));
+    const note = element("small", "");
     let read;
     const sync = () => {
       body.hidden = !box.checked;
-      editor.hidden = Boolean(keep && keep.checked);
+      editor.hidden = full.checked;
+      note.textContent = full.checked
+        ? "Includes all current and future resources allowed on this host."
+        : "Select permissions below. Changes apply when you save.";
       if (box.checked && !editor.hidden && !read) {
         read = resourceEditor(editor, host, key.rules?.[host.id] || {});
       }
     };
     box.addEventListener("change", sync);
-    if (keep) keep.addEventListener("change", sync);
+    modes.addEventListener("change", sync);
     sync();
-    body.append(editor);
+    body.append(modes, note, editor);
     group.append(body);
     panel.append(group);
-    editors.push(() => {
-      if (!box.checked || keep && keep.checked) return null;
+    editors.push(access => {
+      if (!box.checked) return;
+      access.hosts.push(host.id);
+      if (full.checked) {
+        // Preserve unchanged grants without overriding newer restrictions from another tab.
+        if (!wasFull) access.full_access.push(host.id);
+        return;
+      }
       const rules = read();
-      if (!Object.values(rules).some(Boolean)) throw new Error("Choose permissions or uncheck the host.");
-      return [host.id, rules];
+      if (!Object.values(rules).some(Boolean)) throw new Error("Choose permissions for " + name + " or uncheck this host.");
+      access.rules[host.id] = rules;
     });
   }
   if (!editors.length) panel.append("Authorize a host to grant access.");
-  return () => Object.fromEntries(editors.map(read => read()).filter(Boolean));
+  return () => {
+    const access = {hosts: [], rules: Object.create(null), full_access: []};
+    for (const edit of editors) edit(access);
+    return access;
+  };
 }
 
-let newRules;
+let newAccess;
 
 function updateCreateLabel() {
   const selected = $("new-grants").querySelectorAll("input[name=hosts]:checked").length;
@@ -261,17 +372,20 @@ function grantForm(hosts, key) {
   const form = document.createElement("form");
   const fieldset = document.createElement("fieldset");
   fieldset.className = "grants";
-  const readRules = chooseHosts(fieldset, hosts, key);
-  if (!fieldset.querySelector("input:checked")) {
-    fieldset.querySelector("legend").textContent = "No host access";
-    fieldset.classList.add("unassigned");
-  }
+  const access = chooseHosts(fieldset, hosts, key);
   const save = document.createElement("button");
   save.textContent = "Save access";
-  form.append(fieldset, save);
+  const revoke = element("button", "Revoke key", "danger");
+  revoke.type = "button";
+  bind(revoke, async () => {
+    if (confirm("Revoke “" + key.label + "”? All integrations using this key will lose access.")) {
+      await changeAccess("revoke-key", key.id);
+    }
+  });
+  form.append(fieldset, save, revoke);
   bind(form, async () => {
-    await api("grant-hosts", {id: key.id, hosts: new FormData(form).getAll("hosts"), rules: readRules()});
-    await load();
+    await api("grant-hosts", {id: key.id, ...access()});
+    await load(key.id);
     notice("Host access updated.");
   });
   return form;
@@ -320,7 +434,34 @@ async function changeAccess(action, id) {
   notice(action === "delete-host" ? "Host deleted." : "Access revoked.");
 }
 
-async function load() {
+function keyList(keys, hosts, expanded) {
+  const list = $("key-list");
+  list.replaceChildren();
+  if (!keys.length) list.append(element("li", "No active keys."));
+  for (const key of keys) {
+    const row = element("li", "");
+    const panel = element("details", "");
+    panel.name = "api-keys";
+    const summary = element("summary", "");
+    const count = key.hosts.length;
+    summary.append(
+      element("span", key.label),
+      element("span", count + (count === 1 ? " host" : " hosts"), "count"),
+      element("small", key.used ? "Last used " + new Date(key.used).toLocaleString() : "Never used")
+    );
+    panel.append(summary);
+    panel.addEventListener("toggle", () => {
+      if (panel.open && !panel.querySelector("form")) {
+        panel.append(element("small", "Key ID " + key.id), grantForm(hosts, key));
+      }
+    });
+    row.append(panel);
+    list.append(row);
+    panel.open = key.id === expanded;
+  }
+}
+
+async function load(expanded) {
   const state = await api("state");
   const ready = state.mode === "admin" && !link;
   $("logout").hidden = $("dashboard").hidden = !ready;
@@ -348,12 +489,13 @@ async function load() {
   list("history", state.history || [], "No changes yet.", item => [
     item.action.replaceAll("-", " "), [new Date(item.created).toLocaleString(), item.target, item.host].filter(Boolean).join(" · ")
   ]);
-  newRules = chooseHosts($("new-grants"), state.hosts);
+  const resetGrants = () => {
+    newAccess = chooseHosts($("new-grants"), state.hosts);
+  };
+  $("create").onreset = resetGrants;
+  resetGrants();
   updateCreateLabel();
-  list("key-list", state.keys, "No active keys.", key => [
-    key.label, "Key ID " + key.id + " · " + (key.used ? "Last used " + new Date(key.used).toLocaleString() : "Never used"),
-    "Revoke", () => changeAccess("revoke-key", key.id), grantForm(state.hosts, key)
-  ]);
+  keyList(state.keys, state.hosts, expanded);
   list("passkey-list", state.passkeys, "", key => [
     key.label, "Added " + new Date(key.created).toLocaleString(),
     state.passkeys.length > 1 && "Remove", () => passkey("remove", {id: key.id})
@@ -426,8 +568,9 @@ bind($("approve"), async () => {
   notice("Host authorized. Refresh once the client connects.");
 });
 bind($("create"), async form => {
-  const hosts = new FormData(form).getAll("hosts");
-  const result = await api("create-key", {label: form.elements.label.value, hosts, rules: newRules()});
+  const access = newAccess();
+  const hosts = access.hosts;
+  const result = await api("create-key", {label: form.elements.label.value, ...access});
   form.reset();
   updateCreateLabel();
   $("issued-access").classList.toggle("unassigned", !hosts.length);
@@ -437,6 +580,7 @@ bind($("create"), async form => {
   $("secret").textContent = result.key;
   $("issued").hidden = false;
   form.hidden = true;
+  $("copy-key").focus();
 });
 bind($("done"), async () => {
   clearKey();

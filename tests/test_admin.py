@@ -442,3 +442,32 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
         for extra in [{}, {"rules": rules}]:
             await post(client, "grant-hosts", id=key, hosts=[target], **extra)
             assert await grant() == current
+
+        for invalid in [
+            {"full_access": [target]},
+            {"full_access": [target], "rules": rules},
+            {"full_access": ["other"], "rules": {}},
+            {"full_access": [target, target], "rules": {}},
+            {"full_access": [None], "rules": {}},
+            {"full_access": target, "rules": {}},
+        ]:
+            response = await post(client, "grant-hosts", id=key, hosts=[target], **invalid)
+            assert response.status_code == 400
+            assert await grant() == current
+
+        full = {"hosts": [target], "rules": {}, "full_access": [target]}
+        assert (await post(client, "grant-hosts", id=key, **full)).status_code == 200
+        elevated = await grant()
+        assert elevated[0] != current[0] and elevated[1] is None
+        snapshot = await state(client)
+        assert snapshot["keys"][0]["rules"] == {}
+        assert snapshot["keys"][0]["hosts"] == [target]
+        assert snapshot["history"][0]["action"] == "grant-full-access"
+        await post(client, "grant-hosts", id=key, **full)
+        assert await grant() == elevated
+        await post(client, "grant-hosts", id=key, hosts=[target], rules=rules, full_access=[])
+        restored = await grant()
+        assert restored[0] not in {current[0], elevated[0]} and restored[1] == current[1]
+        assert (await post(client, "create-key", label="Full", **full)).status_code == 200
+        created = next(k for k in (await state(client))["keys"] if k["label"] == "Full")
+        assert created["rules"] == {} and created["hosts"] == [target]
