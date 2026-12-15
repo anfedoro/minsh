@@ -117,8 +117,20 @@ func inspect(ctx context.Context, _ Config) (State, error) {
 	if err != nil {
 		return State{Installed: true, Detail: "not loaded"}, nil
 	}
-	detail := strings.TrimSpace(string(out))
-	return State{Installed: true, Loaded: true, Running: strings.Contains(detail, "state = running"), Detail: "loaded"}, nil
+	state := State{Installed: true, Loaded: true, Detail: "loaded"}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " = ")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "pid":
+			state.PID, _ = strconv.Atoi(value)
+		case "state":
+			state.Running = value == "running"
+		}
+	}
+	return state, nil
 }
 
 func launchctl(ctx context.Context, args ...string) error {

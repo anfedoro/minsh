@@ -224,7 +224,7 @@ async def exercise(tmp_path, release, scope):
 
         async with private_manager(home, units, scope) as run:
             assert source in run(binary, "--version")
-            assert run(*service, "status") == "not installed"
+            assert run(*service, "status").splitlines()[0].split(":", 1)[1].strip() == "not installed"
             run(*service, "install")
             assert unit.is_file() and (unit.stat().st_mode & 0o777) == 0o600
             definition = unit.read_bytes()
@@ -239,22 +239,28 @@ async def exercise(tmp_path, release, scope):
             )
             assert unit.read_bytes() == definition
             assert enabled.is_symlink() and enabled.samefile(unit)
-            assert run(*service, "status") == "stopped (inactive)"
+            assert run(*service, "status").splitlines()[0].split(":", 1)[1].strip() == "stopped (inactive)"
             run(*service, "start")
             await expect("ACTIVE")
-            assert run(*service, "status") == "running"
+            status = dict(line.split(": ", 1) for line in run(*service, "status").splitlines())
+            assert status["Service"].strip() == "running"
+            assert status["Tunnel"].strip() == "connected"
+            assert source in status["Version"]
             await check_read(base, key)
             run(*service, "restart")
             await expect("ACTIVE")
             await check_read(base, key)
             run(*service, "stop")
             await expect("OFFLINE")
-            assert run(*service, "status") == "stopped (inactive)"
+            assert run(*service, "status").splitlines()[0].split(":", 1)[1].strip() == "stopped (inactive)"
 
         # A fresh user session must start the enabled unit without a CLI start.
         async with private_manager(home, units, scope) as run:
             await expect("ACTIVE")
-            assert run(*service, "status") == "running"
+            status = dict(line.split(": ", 1) for line in run(*service, "status").splitlines())
+            assert status["Service"].strip() == "running"
+            assert status["Tunnel"].strip() == "connected"
+            assert source in status["Version"]
             await check_read(base, key)
             job = await remote_call(
                 base, key, "nohup cat /beta.host/workspace/demo.txt --json"
@@ -308,7 +314,7 @@ async def exercise(tmp_path, release, scope):
             assert (await remote_call(base, key, result_path)).isError
             run(*service, "uninstall")
             await expect("OFFLINE")
-            assert run(*service, "status") == "not installed"
+            assert run(*service, "status").splitlines()[0].split(":", 1)[1].strip() == "not installed"
             assert not os.path.lexists(unit) and not os.path.lexists(enabled)
         assert profile() == renewed
 

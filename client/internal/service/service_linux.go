@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
+	"golang.org/x/sys/unix"
 	"minsh/client/internal/fssecure"
 )
 
@@ -82,9 +84,9 @@ func inspect(ctx context.Context, _ Config) (State, error) {
 	} else if err != nil {
 		return State{}, err
 	}
-	out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=ActiveState,ExecMainStatus", UnitName).CombinedOutput()
+	out, err := systemctl(ctx, "show", "--property=ActiveState,ExecMainStatus,MainPID", UnitName)
 	if err != nil {
-		return State{Installed: true, Detail: strings.TrimSpace(string(out))}, fmt.Errorf("inspect user service: %w", err)
+		return State{Installed: true, Detail: "unknown"}, err
 	}
 	props := make(map[string]string)
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -93,18 +95,61 @@ func inspect(ctx context.Context, _ Config) (State, error) {
 		}
 	}
 	state := props["ActiveState"]
+	if state == "" {
+		return State{Installed: true, Detail: "unknown"}, errors.New("systemctl did not report service state")
+	}
+	pid, _ := strconv.Atoi(props["MainPID"])
 	if state == "failed" && props["ExecMainStatus"] == strconv.Itoa(CredentialsRejectedExitCode) {
 		state = "tunnel credentials rejected; check the endpoint and run login"
 	}
-	return State{Installed: true, Loaded: true, Running: state == "active", Detail: state}, nil
+	return State{PID: pid, Installed: true, Loaded: true, Running: state == "active", Detail: state}, nil
 }
 
 func run(ctx context.Context, args ...string) error {
-	all := append([]string{"--user"}, args...)
-	cmd := exec.CommandContext(ctx, "systemctl", all...)
-	out, err := cmd.CombinedOutput()
+	_, err := systemctl(ctx, args...)
+	return err
+}
+
+func userBus(dir string, uid int) error {
+	info, err := os.Lstat(dir)
 	if err != nil {
-		return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return err
 	}
-	return nil
+	if !info.IsDir() || info.Mode().Perm() != 0700 || int(info.Sys().(*syscall.Stat_t).Uid) != uid {
+		return fmt.Errorf("%s must be a private directory owned by UID %d (0700)", dir, uid)
+	}
+	bus := filepath.Join(dir, "bus")
+	info, err = os.Lstat(bus)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 || int(info.Sys().(*syscall.Stat_t).Uid) != uid {
+		return fmt.Errorf("%s must be a user-owned socket", bus)
+	}
+	return unix.Access(bus, unix.W_OK)
+}
+
+func userCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...)
+	_, runtimeSet := os.LookupEnv("XDG_RUNTIME_DIR")
+	_, busSet := os.LookupEnv("DBUS_SESSION_BUS_ADDRESS")
+	if !runtimeSet && !busSet {
+		if err := userBus(dir, os.Getuid()); err != nil {
+			return nil, fmt.Errorf("user bus unavailable: %w (check your login session with loginctl user-status)", err)
+		}
+		cmd.Env = append(cmd.Environ(), "XDG_RUNTIME_DIR="+dir)
+	}
+	return cmd, nil
+}
+
+func systemctl(ctx context.Context, args ...string) ([]byte, error) {
+	cmd, err := userCommand(ctx, "/run/user/"+strconv.Itoa(os.Getuid()), args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("systemctl --user %s: %w (check the user bus and systemctl --user status %s)", args[0], err, UnitName)
+	}
+	return out, nil
 }

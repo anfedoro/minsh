@@ -121,24 +121,13 @@ func (r runner) Status(ctx context.Context) error {
 		return err
 	}
 	if process.Running {
-		fmt.Fprintf(os.Stdout, "Client process: running (PID %d)\n", process.PID)
+		fmt.Fprintf(os.Stdout, "Detached client: running (PID %d)\n", process.PID)
 	} else if process.Stale {
-		fmt.Fprintln(os.Stdout, "Client process: stopped (stale PID file)")
+		fmt.Fprintln(os.Stdout, "Detached client: stopped (stale PID file)")
 	} else {
-		fmt.Fprintln(os.Stdout, "Client process: not running")
+		fmt.Fprintln(os.Stdout, "Detached client: not running")
 	}
-	state, err := service.Inspect(ctx, r.serviceConfig())
-	if err != nil {
-		return err
-	}
-	if !state.Installed {
-		fmt.Fprintln(os.Stdout, "Background service: not installed")
-	} else if state.Running {
-		fmt.Fprintln(os.Stdout, "Background service: running")
-	} else {
-		fmt.Fprintf(os.Stdout, "Background service: stopped (%s)\n", state.Detail)
-	}
-	return nil
+	return r.Service(ctx, "status")
 }
 
 func (r runner) Doctor(ctx context.Context) error {
@@ -194,17 +183,8 @@ func (r runner) Service(ctx context.Context, operation string) error {
 		return service.Restart(ctx, serviceConfig)
 	case "status":
 		state, err := service.Inspect(ctx, serviceConfig)
-		if err != nil {
-			return err
-		}
-		if !state.Installed {
-			fmt.Fprintln(os.Stdout, "not installed")
-		} else if state.Running {
-			fmt.Fprintln(os.Stdout, "running")
-		} else {
-			fmt.Fprintf(os.Stdout, "stopped (%s)\n", state.Detail)
-		}
-		return nil
+		service.PrintStatus(os.Stdout, serviceConfig.StateDir, state, err)
+		return err
 	default:
 		return fmt.Errorf("unknown service operation %q", operation)
 	}

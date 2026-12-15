@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type Config struct{ Name, DisplayName, Description, Executable, ConfigPath, StateDir string }
@@ -37,7 +39,6 @@ var (
 	deleteService      = advapi32.NewProc("DeleteService")
 	startService       = advapi32.NewProc("StartServiceW")
 	controlService     = advapi32.NewProc("ControlService")
-	queryServiceStatus = advapi32.NewProc("QueryServiceStatus")
 	closeServiceHandle = advapi32.NewProc("CloseServiceHandle")
 	registerDispatcher = advapi32.NewProc("StartServiceCtrlDispatcherW")
 	registerHandler    = advapi32.NewProc("RegisterServiceCtrlHandlerExW")
@@ -46,7 +47,7 @@ var (
 
 func utf16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
 func handle(name string, access uintptr) (syscall.Handle, error) {
-	h, _, e := openSCManager.Call(0, 0, scManagerAllAccess)
+	h, _, e := openSCManager.Call(0, 0, windows.SC_MANAGER_CONNECT)
 	if h == 0 {
 		return 0, e
 	}
@@ -161,28 +162,28 @@ func Stop(name string) error {
 
 type serviceStatus struct{ ServiceType, CurrentState, ControlsAccepted, Win32ExitCode, ServiceSpecificExitCode, CheckPoint, WaitHint uint32 }
 
-func Status(name string) (string, error) {
-	svc, e := handle(name, serviceAllAccess)
+func Query(name string) (string, int, error) {
+	svc, e := handle(name, windows.SERVICE_QUERY_STATUS)
 	if e != nil {
-		return "", e
+		return "", 0, e
 	}
 	defer closeServiceHandle.Call(uintptr(svc))
-	var st serviceStatus
-	r, _, e := queryServiceStatus.Call(uintptr(svc), uintptr(unsafe.Pointer(&st)))
-	if r == 0 {
-		return "", e
+	var st windows.SERVICE_STATUS_PROCESS
+	var needed uint32
+	if err := windows.QueryServiceStatusEx(windows.Handle(svc), windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&st)), uint32(unsafe.Sizeof(st)), &needed); err != nil {
+		return "", 0, err
 	}
 	switch st.CurrentState {
 	case serviceRunning:
-		return "running", nil
+		return "running", int(st.ProcessId), nil
 	case serviceStopped:
-		return "stopped", nil
+		return "stopped", 0, nil
 	case serviceStartPending:
-		return "start_pending", nil
+		return "start_pending", 0, nil
 	case serviceStopPending:
-		return "stop_pending", nil
+		return "stop_pending", 0, nil
 	}
-	return "unknown", nil
+	return "unknown", 0, nil
 }
 func Run(c Config, runtime Runtime) error {
 	if runtime == nil {

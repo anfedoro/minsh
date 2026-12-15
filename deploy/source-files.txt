@@ -73,9 +73,12 @@ client/internal/runtime/shell.go
 client/internal/service/service.go
 client/internal/service/service_darwin.go
 client/internal/service/service_linux.go
+client/internal/service/service_linux_test.go
 client/internal/service/service_test.go
 client/internal/service/service_unsupported.go
 client/internal/service/service_windows.go
+client/internal/service/status.go
+client/internal/service/status_test.go
 client/internal/supervisor/state.go
 client/internal/supervisor/state_lock_unix.go
 client/internal/supervisor/state_lock_windows.go

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"minsh/client/internal/service"
 	"minsh/client/internal/tunnel"
 	"minsh/client/stdio/shell"
 )
@@ -34,6 +35,8 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 	if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
 		return errors.New("configuration changed before connecting")
 	}
+	report := service.NewReporter(c.Paths.StateDir, c.Paths.ConfigPath, c.Config.Device.Name, c.Config.Mux.Endpoint)
+	defer report.Close()
 	pause := time.Second
 	for ctx.Err() == nil {
 		if engine == nil || !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
@@ -43,6 +46,7 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 			}
 			engine, err = shell.Open(c.Paths, scope)
 			if err != nil {
+				report.Disconnected(true)
 				fmt.Fprintln(out, "MINSH configuration unavailable; waiting for a valid policy")
 				select {
 				case <-ctx.Done():
@@ -61,7 +65,7 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 		stop()
 		if err == nil {
 			started := time.Now()
-			err = c.connected(ctx, conn, engine, out)
+			err = c.connected(ctx, conn, engine, out, report)
 			if time.Since(started) > 30*time.Second {
 				pause = time.Second
 			}
@@ -79,6 +83,7 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 		if ctx.Err() != nil {
 			break
 		}
+		report.Disconnected(false)
 		fmt.Fprintln(out, "MINSH disconnected; retrying")
 		select {
 		case <-ctx.Done():
@@ -90,7 +95,7 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 	return nil
 }
 
-func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *shell.Engine, out io.Writer) error {
+func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *shell.Engine, out io.Writer, report *service.Reporter) error {
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
 	defer func() { cancel(); conn.Close(); wg.Wait() }()
@@ -117,6 +122,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 	if json.Unmarshal(b, &welcome) != nil || welcome.Type != "ready" || !engine.SetHost(welcome.Host) {
 		return errors.New("invalid host assignment")
 	}
+	report.Ready(welcome.Host)
 	fmt.Fprintln(out, "Connected to MINSH; shell ready")
 	// Coalesce change notifications. Never rely on delivery for authorization.
 	var versionMu sync.Mutex
@@ -136,11 +142,16 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		defer wg.Done()
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
+		refreshed := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-tick.C:
+			case now := <-tick.C:
+				if now.Sub(refreshed) >= 30*time.Second {
+					report.Refresh()
+					refreshed = now
+				}
 				if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) || notify() != nil {
 					cancel()
 					return

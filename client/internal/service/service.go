@@ -30,6 +30,7 @@ type Config struct {
 }
 
 type State struct {
+	PID       int
 	Installed bool
 	Loaded    bool
 	Running   bool

@@ -4,7 +4,8 @@ package service
 
 import (
 	"context"
-	"strings"
+	"errors"
+	"golang.org/x/sys/windows"
 
 	"minsh/client/internal/winservice"
 )
@@ -24,12 +25,12 @@ func restart(_ context.Context, _ Config) error {
 	return winservice.Start(Name)
 }
 func inspect(_ context.Context, _ Config) (State, error) {
-	status, err := winservice.Status(Name)
+	status, pid, err := winservice.Query(Name)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "specified service does not exist") || strings.Contains(strings.ToLower(err.Error()), "service does not exist") {
+		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 			return State{Detail: "not installed"}, nil
 		}
 		return State{}, err
 	}
-	return State{Installed: true, Loaded: true, Running: status == "running", Detail: status}, nil
+	return State{PID: pid, Installed: true, Loaded: true, Running: status == "running", Detail: status}, nil
 }
