@@ -21,8 +21,6 @@ reveals a different identifier that the bank needs to find the transfer.
 
 ![An agent follows a payment reminder through mail, a scanned invoice, the CRM and the bank using one MINSH endpoint.](docs/payment-check.gif)
 
-[Download the 63-second video (MP4, 1080p)](https://raw.githubusercontent.com/anfedoro/minsh/main/docs/payment-check.mp4)
-
 Follow the commands in the lower left. The agent uses `find` to locate the
 PDF, then calls `/nas.host/ocr.mcp/bin/read` to extract the payment reference.
 On `office.host`, two MCP connectors reach the cloud CRM and the bank.
