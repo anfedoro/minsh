@@ -1,69 +1,193 @@
 # MINSH — Machine Intelligence Shell
 
-MINSH gives your AI assistant one MCP tool to explore files and use services
-across your machines. Run the server yourself, connect a client on each host,
-and choose what each chat can reach.
+MINSH gives your AI agent **one virtual command line across your machines**.
+It can use `ls` to discover an MCP service, read `--help` to learn what a tool
+expects, and run it by path. Every command goes through one MCP tool, `minsh`,
+at a single self-hosted endpoint.
 
-[Start a server](#start-a-server) · [Install a client](#install-the-client) · [Connect a chat](#connect-a-chat)
+You run the server yourself, or an administrator runs it for your team.
+You choose which hosts each API key can reach. Each host controls which
+folders and tools it shares.
+
+[What the agent sees](#what-the-agent-sees) · [Start a server](#start-a-server) · [Install a client](#install-the-client) · [Connect a chat](#connect-a-chat)
+
+## Demo · Did we already pay this invoice?
+
+> Northline says we haven’t paid. I thought we had. Can you check and draft
+> a reply? Don’t send it.
+
+The supplier’s email gives an invoice number. The bank needs a payment
+reference. A scanned PDF on the file server connects the two.
+
+![An agent follows a payment reminder through mail, a scanned invoice, the CRM and the bank using one MINSH endpoint.](docs/payment-check.gif)
+
+**The demo replays a real end-to-end MINSH session.** Codex sent 15 commands
+through a single MINSH endpoint running a development build. MINSH clients
+on three containerized hosts called their local MCP services and returned
+the results to the agent through that same endpoint.
+
+The demo uses fictional data and simulated CRM and bank APIs. We wrote the
+on-screen dialogue to illustrate the recorded calls and results.
+
+## What the agent sees
+
+**The agent finds files and tools in the same directory tree.**
+Each `.host` is a connected machine. Inside it, shared folders sit alongside
+`.mcp` services. Each service lists its available commands under `bin/`.
+
+Here are the paths the agent discovers during the demo.
+
+```text
+/
+├── laptop.host/
+│   └── mail.mcp/bin/search                 Search the inbox
+├── nas.host/
+│   ├── workspace/invoices/2026/
+│   │   └── INV-1048.pdf                    Scanned invoice
+│   └── ocr.mcp/bin/read                    Read text from a scan
+└── office.host/
+    ├── crm.mcp/bin/invoice                 Look up a supplier invoice
+    └── bank.mcp/bin/payments               Check outgoing transfers
+```
+
+Each line starting with `>` below is one command the agent sends to
+`minsh`. The replies are shortened for readability. The MINSH client
+interprets these commands without opening a system shell.
+
+### 1. Which invoice does Northline mean?
+
+The agent starts with only a supplier name. It lists the hosts, finds the
+mail service on the laptop, and searches the inbox.
+
+```text
+> ls /
+/laptop.host/    /nas.host/    /office.host/
+
+> ls /laptop.host
+/laptop.host/mail.mcp/    /laptop.host/workspace/
+
+> ls /laptop.host/mail.mcp/bin
+/laptop.host/mail.mcp/bin/search    # Search sender and subject
+
+> /laptop.host/mail.mcp/bin/search --query Northline
+From: Anna at Northline Print
+Subject: Payment reminder for INV-1048
+Hi, we still show EUR 480 outstanding for the workshop booklets.
+Could you check? Thanks, Anna
+```
+
+### 2. Where is the original invoice?
+
+The agent uses `INV-1048` from the subject to search the file server.
+Alongside the archive it finds an optical character recognition (OCR) service.
+
+```text
+> ls /nas.host
+/nas.host/ocr.mcp/    /nas.host/workspace/
+
+> find /nas.host/workspace -name '*INV-1048*'
+/nas.host/workspace/invoices/2026/INV-1048.pdf
+```
+
+### 3. What payment reference is on the scan?
+
+The agent asks the OCR tool how to use it. It also checks which services
+are available on the office machine for the next step.
+
+```text
+> ls /nas.host/ocr.mcp/bin
+/nas.host/ocr.mcp/bin/read    # Read a scanned invoice by filename
+
+> /nas.host/ocr.mcp/bin/read --help
+--file  string  required
+
+> ls /office.host
+/office.host/bank.mcp/    /office.host/crm.mcp/
+
+> /nas.host/ocr.mcp/bin/read --file INV-1048.pdf
+Northline Print
+Invoice INV-1048
+Total due: EUR 480.00
+Payment reference: NP-0927
+```
+
+The client on `nas.host` translates `--file INV-1048.pdf` into
+`{"file":"INV-1048.pdf"}` and calls the OCR tool. The agent now has two
+identifiers for the same bill.
+
+### 4. What does the accounting system say?
+
+Both connectors run on `office.host`. The CRM accepts the invoice number
+from the email. The bank uses the payment reference from the scan.
+
+```text
+> ls /office.host/crm.mcp/bin
+/office.host/crm.mcp/bin/invoice    # Look up an invoice by number
+
+> ls /office.host/bank.mcp/bin
+/office.host/bank.mcp/bin/payments  # Find transfers by payment reference
+
+> /office.host/crm.mcp/bin/invoice --number INV-1048
+Northline Print    INV-1048    EUR 480.00    open
+```
+
+### 5. Did the transfer go through?
+
+The CRM still shows an open invoice. The agent checks the bank directly
+using `NP-0927`.
+
+```text
+> /office.host/bank.mcp/bin/payments --help
+--reference  string  required
+
+> /office.host/bank.mcp/bin/payments --reference NP-0927
+2026-05-11    TX-8032    Northline Print    EUR 480.00    failed
+2026-05-12    TX-8041    Northline Print    EUR 480.00    settled
+```
+
+**One payment settled.** The first attempt failed, and the second went
+through on 12 May. The records don’t explain why the CRM still shows the
+invoice as open. The agent leaves this draft for the user to review.
+
+> **Re: Payment reminder for INV-1048**
+>
+> Hi Anna, our bank shows €480 settled on 12 May. Could you match the
+> payment to this invoice using reference NP-0927? Thanks!
 
 ## One endpoint, multiple hosts
 
-Each host opens an outbound WebSocket connection to the server. Requests and
-results travel in both directions over that connection. The hosts need no
-inbound ports or SSH access.
+The agent connects to the MINSH server. Each host opens an outbound
+WebSocket connection to that server. No host needs an inbound port or SSH
+access. A connector can reach a cloud service from the machine where it runs.
 
 ```mermaid
 flowchart TB
-    chat(["Chat or AI agent"]) <-->|"MCP over HTTPS"| server["MINSH Server<br/>minsh.example.org"]
-    server <-->|WSS| dev
-    server <-->|WSS| nas
-    subgraph development[" "]
-        dev["devhost.host<br/>MINSH Client"]
-        dev -->|"Read only"| projects[("projects")]
-        dev -->|stdio| code["Codebase MCP"]
-    end
-    subgraph storage[" "]
-        nas["nas.host<br/>MINSH Client"]
-        nas -->|"Read only"| docs[("documents")]
-        nas -->|"Read only"| photos[("photos")]
-    end
+    agent(["AI agent"]) <-->|"MCP over HTTPS"| server["Self-hosted MINSH server"]
+    server <-->|WSS| laptop["laptop.host"]
+    server <-->|WSS| nas["nas.host"]
+    server <-->|WSS| office["office.host"]
+    laptop --> mail["mail.mcp"]
+    mail --> inbox[("Mailbox")]
+    nas --> files[("Invoice archive")]
+    nas --> ocr["ocr.mcp"]
+    ocr --> files
+    office --> crm["crm.mcp"]
+    office --> bank["bank.mcp"]
+    crm --> records["Cloud CRM"]
+    bank --> transfers["Bank API"]
     classDef gateway fill:#08695d,stroke:#065349,color:#fff
     classDef client fill:#ddf4ef,stroke:#338679,color:#123f39
     classDef resource fill:#edf3fc,stroke:#7395bc,color:#153353
     class server gateway
-    class dev,nas client
-    class chat,projects,docs,photos,code resource
-    style development fill:transparent,stroke:#819796,stroke-dasharray:5 4
-    style storage fill:transparent,stroke:#819796,stroke-dasharray:5 4
+    class laptop,nas,office client
+    class agent,mail,ocr,crm,bank resource
 ```
 
-The server checks the chat's API key and routes each command to an assigned
-host. The client on that host checks local permissions, reads files and
-calls allowed MCP tools. A pipeline runs on one host, so only its final
-result crosses the tunnel.
-
-## What the agent sees
-
-Each machine appears as a directory. Shared folders contain real files.
-A service exposes its allowed tools under `bin/`.
-
-```text
-/
-├── devhost.host/
-│   ├── projects/             Read-only files
-│   │   └── manual.pdf
-│   └── codebase.mcp/         MCP service
-│       ├── AGENTS.md         Service guide
-│       └── bin/
-│           └── search_graph  Callable tool
-└── nas.host/
-    ├── documents/
-    └── photos/
-```
-
-A key assigned only to `devhost.host` cannot see `nas.host`. MINSH never
-runs programs from shared directories. [Review access controls](SECURITY.md)
-before sharing files or connecting a service.
+The server checks the API key before routing each command. A key assigned
+only to `nas.host` can see the invoice archive and OCR tool in this demo,
+but cannot reach the mailbox, CRM or bank. The client enforces local
+permissions and never runs programs from shared directories.
+[Review access controls](SECURITY.md) before sharing files or connecting a service.
 
 ## Start a server
 
@@ -138,17 +262,18 @@ and paste the key into the **Bearer token** field.
 
 ## Try it
 
-> List my connected hosts. Find the manual on my development machine
-> and show me page two.
+Start with a question that works with your own host names.
 
-The assistant can do this with a single MCP tool, `minsh`. Each call
-takes a command. The commands for this example use the folder names shown above.
+> List my connected hosts. Show me which folders and MCP services each
+> host shares. Pick one tool and explain its arguments without running it.
+
+Using the demo’s file server, the agent would send these commands.
 
 ```text
 ls /
-ls /devhost.host
-find /devhost.host/projects -name '*.pdf'
-cat /devhost.host/projects/manual.pdf --pages 2 --format image
+ls /nas.host
+ls /nas.host/ocr.mcp/bin
+/nas.host/ocr.mcp/bin/read --help
 ```
 
 [User guide](docs/guide.md) · [Signed downloads](docs/maintainers.md#standalone-clients) · [Changelog](CHANGELOG.md) · [Apache 2.0](LICENSE) · [Notices](NOTICE)

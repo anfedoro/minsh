@@ -216,6 +216,8 @@ docs/api-key.png
 docs/guide.md
 docs/hosts.png
 docs/maintainers.md
+docs/payment-check.gif
+docs/payment-check.mp4
 install
 pyproject.toml
 src/minsh_server/__init__.py
