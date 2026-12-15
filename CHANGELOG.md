@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- Inspect each host's resources, expand MCP tools, manage per-key folder
+  and tool permissions, review activity and delete revoked hosts.
+- Use compact replies or request structured results with `--json`.
+  Read specific lines and render PDF pages as PNG images.
+- Check the running client and tunnel separately with `minsh service status`.
+  Linux service commands can locate the user's bus when session variables
+  are missing.
+- Update a packaged client with `install --update`. The installer validates
+  the default profile and keeps the previous executable for rollback.
+- Update the server's locked MCP, PyJWT and certifi dependencies.
+
 ## Client 0.1.1
 
 - Use one [installer](README.md#install-the-client) for Linux, macOS and

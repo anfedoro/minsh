@@ -2,6 +2,12 @@
 
 [Quick start](../README.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
+This guide follows the **0.2.0 development build**. The download links
+still install server **0.1.0** and client **0.1.1**. The resource tree,
+per-key tool permissions and detailed service status below require the
+development build. For the published server, see the
+[0.1.0 guide](https://github.com/anfedoro/minsh/blob/v0.1.0/docs/guide.md).
+
 ## Server installation
 
 Choose **one** installation method. Use a new database for MINSH. Existing
@@ -300,34 +306,42 @@ admin console files or directories with private keys.
 
 ### Update or remove a packaged client
 
-For the default installation, run the **stage** command for the new
-release or run `sh ./install-client.sh --stage` from its trusted package
-directory. Leave `MINSH_BIN_DIR` unset. This writes only
-`~/.local/bin/next/minsh` and leaves the current executable in place.
-Check the version and validate your existing profile before switching.
-Stop the foreground client or run `~/.local/bin/minsh service stop` first.
-Wait for outstanding jobs to finish before stopping.
+Wait for background jobs to finish. Stop the foreground process or run
+`minsh service stop` if you installed a service. Keep the same OS account,
+profile and binary directory. Back up your private profile before switching.
+
+**Linux and macOS**
 
 ```sh
-(
-  set -eu
-  cd "$HOME/.local/bin"
-  ./next/minsh --version
-  ./next/minsh config validate
-  test -f minsh && test ! -L minsh || exit 1
-  test ! -e minsh.previous && test ! -L minsh.previous || exit 1
-  ln minsh minsh.previous
-  mv next/minsh minsh
-)
+script=$(curl -fsSL https://raw.githubusercontent.com/anfedoro/minsh/main/install) &&
+  sh -c "$script" install --update
 ```
 
-For a managed Linux service, run `minsh service install` again with the
-same profile to refresh the restart policy after upgrading the binary.
-Start the client again using `minsh run` or `minsh service start`. Check
-`minsh doctor` and the Hosts tab. To roll back a compatible client,
-stop it, run `(cd "$HOME/.local/bin" && mv minsh.previous minsh)`
-and restart. Archive the previous binary before the next update.
-These steps preserve your profile and enrollment. Do not repeat `init`.
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/anfedoro/minsh/main/install))) --update
+```
+
+The installer selects the pinned public release, verifies its SHA-256,
+and runs the new client's `config validate` against your default profile.
+It keeps the previous executable beside the new one as `minsh.previous`
+(`minsh.previous.exe` on Windows). It skips an identical binary and refuses
+downgrades, development builds, links and existing backup files. Archive
+an old backup before updating again. If you chose a custom install
+directory, set `MINSH_BIN_DIR` to that same absolute path.
+
+For a custom profile, use `--stage` instead. For offline packages use
+`sh ./install-client.sh --stage` on Linux or macOS. Check the staged
+binary with `--config FILE --state-dir DIR config validate`, back up
+the original executable and replace it with the validated copy.
+
+Check `minsh --version`. On Linux, repeat `minsh service install` with
+the same profile to refresh an existing unit. Resume with `minsh run`
+or `minsh service start` and check **Hosts**. The installer leaves
+configuration and enrollment in place. Skip `init` and `login`.
+For a compatible rollback, stop the client and restore the backup under
+the original executable name, then start the client again.
 
 To remove the client, revoke the host in the console. Stop the foreground
 process or stop and uninstall the user service with `minsh service stop`
@@ -446,12 +460,31 @@ For a user service on Linux or macOS, use `minsh service install` and
 `minsh service start` instead of `minsh run`. Check `minsh service status`
 and `minsh doctor`. Only one process should own a given job store.
 
+### Check the running client
+
+`minsh service status` asks the OS service manager for the process ID.
+A running service can still be reconnecting. Check **Tunnel** and
+**Connected for** separately from **Process uptime**. The running
+client reports its own version, executable, configuration path, host,
+server origin and last error category. Compare it with `minsh --version`
+after an update. A mismatch usually means the process needs a restart.
+
+The client refreshes a private status file in its state directory every
+30 seconds while connected. A missing, mismatched or stale snapshot
+(older than 75 seconds) yields `unknown`. Use the same `--state-dir`
+as the service. `minsh status` also reports the separate detached client.
+
 On Linux, use a terminal in your own systemd user session. The installer
 writes `$XDG_CONFIG_HOME/systemd/user/minsh.service` (by default
 `~/.config/systemd/user/minsh.service`) and enables it for future logins.
 It resolves relative profile paths at installation time. Use
 `minsh service start` for the current session. A background service
 that must remain available after logout needs a persistent user manager.
+If both `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` are absent,
+MINSH checks ownership and permissions on `/run/user/<uid>` and its
+bus socket before supplying the runtime directory to `systemctl --user`.
+It preserves explicit session settings. If the manager is unreachable,
+check `loginctl user-status` from the account that installed the unit.
 
 On temporary network loss, the client retries. If the gateway rejects
 the tunnel credentials, the client exits with status 77 and the managed
@@ -470,31 +503,49 @@ this option only with trusted commands that support a second instance.
 
 ## Connect a chat
 
-Open **Hosts → Resources** to see a connected client's platform, virtual
-mounts, local path rules and allowed tools. The server keeps this view
-in memory for the current connection. Refresh after editing the local
-configuration or discovering a service. Tool availability reflects the
-last observed catalog. Opening the dashboard does not start providers or
-browse files. Use public-safe mount names and descriptions. The server
-stores daily counts and shows seven-day totals by host and service. Service counters
-measure tool requests, including accepted background requests. They
-exclude discovery and help. **Recent access changes** shows the last 50
-grant, key and revocation events without raw keys or command arguments.
+### Inspect a host
 
-Create a separate named key per integration under **API keys**. Select
-a host, then check the desired folder operations or individual tools.
-For a subtree, add a path such as `workspace/reports` and select its
-permissions. A blank subpath rule denies access there. To search text,
-grant List, Read and Search. A key with no hosts has no host access.
-Choose **Save access** to update an existing key. A legacy host grant
-continues to cover future locally allowed resources until you replace
-it with explicit rules. The owner API retains host-wide assignment
-for older callers that explicitly select a host without a rules map.
-Copy the secret
-at creation. Configure Streamable HTTP at `/` or `/mcp` using
-`Authorization: Bearer <key>`. An integration requiring OAuth cannot
-connect directly. Revoking a key prevents all further MCP requests with
-that key. Revoking a host closes its tunnel and requires new enrollment.
+Open **Hosts → Resources** on a connected host. Expand a service to see its
+tools, or a folder to see its local rules. In the payment demo,
+`office.host` offers the bank and CRM as separate MCP services.
+
+![Resources on office.host with the bank tool expanded](hosts.png)
+
+The console shows the inventory for the current connection. It does not
+browse files or start providers. **Last seen** reflects the latest catalog.
+Refresh after changing local permissions or discovering a service. Use
+public-safe mount names and descriptions. The server stores daily counts
+and shows seven-day totals. Service counts include accepted background
+requests and exclude discovery and help. **Recent access changes** shows
+the last 50 events without raw keys or command arguments.
+
+### Choose what a key can use
+
+Create a named key for each integration in **API keys**. To edit an existing
+key, expand it under **Active keys**. Check a host and choose its access.
+
+- **Custom access** starts with no permissions on a newly selected host.
+  Grant specific folder operations or individual tools. For text search,
+  select List, Read and Search. Add a path such as `workspace/reports`
+  to override its parent. A blank subpath rule blocks that path.
+- **Full access** includes everything the local client allows now and
+  in the future. Saving it replaces custom rules for this host. Local
+  restrictions still apply. Older host-wide grants use this mode.
+
+Here Open WebUI can query invoices on `office.host`. It cannot check bank
+payments or use the other two hosts.
+
+![Open WebUI with Custom access to the CRM invoice tool only](api-key.png)
+
+Choose **Save access** to apply edits. A change to a host's permissions
+starts a new job history for that key on that host. Uncheck a host to
+remove access. A key with no hosts has no host access.
+
+Copy the secret at creation. Configure Streamable HTTP at `/` or `/mcp`
+using `Authorization: Bearer <key>`. An integration requiring OAuth
+cannot connect directly. **Revoke key** disables the key everywhere.
+Revoking a host closes its tunnel and requires new enrollment. Use
+**Delete** on a revoked host to remove its entry from the list.
 
 ### Images in Open WebUI
 
@@ -566,7 +617,9 @@ find /devhost.host/projects -name '*.pdf'
 grep /devhost.host/projects 'Router'
 cat /devhost.host/projects/main.go --lines 1-20
 cat /devhost.host/projects/design.pdf
+cat /devhost.host/projects/design.pdf --pages 2 --format image
 echo '{"pages":[2],"format":"image"}' | cat /devhost.host/projects/design.pdf
+cat /devhost.host/projects/design.pdf --pages 2 --format image
 cat /devhost.host/codebase.mcp/bin/search_graph
 /devhost.host/codebase.mcp/bin/search_graph --help
 /devhost.host/codebase.mcp/bin/search_graph --project demo --query Router

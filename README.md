@@ -191,6 +191,11 @@ permissions and never runs programs from shared directories.
 
 ## Start a server
 
+The demo and console screenshots show **0.2.0 in development**.
+The public downloads below install server **0.1.0** and client **0.1.1**.
+Those versions support host selection. The resource tree and per-tool
+key controls require the development build.
+
 On a Linux x64 server with Docker Compose, download and verify
 [MINSH 0.1.0](https://github.com/anfedoro/minsh/releases/tag/v0.1.0).
 
@@ -237,16 +242,17 @@ owner console, open **Hosts**, enter the eight-digit code and approve
 the machine. Keep the terminal open while using the client.
 
 <details>
-<summary>Host registration in the owner console</summary>
+<summary>Inspect the payment demo hosts and expand the bank service</summary>
 
-![Two connected machines and the host approval form](docs/hosts.png)
+![Three demo hosts with office.host and bank.mcp expanded](docs/hosts.png)
 
 </details>
 
 ## Connect a chat
 
-In **API keys**, select a host, choose the folder permissions or MCP tools
-for this chat, and create a key.
+In **API keys**, select the hosts for this chat and create a key.
+On the development build, use [Custom access](docs/guide.md#choose-what-a-key-can-use)
+to grant only the needed folders and tools.
 Copy it now. MINSH shows it once.
 
 In Open WebUI or another MCP client, add a **Streamable HTTP** server.
@@ -254,9 +260,9 @@ Use the endpoint shown in the console, such as `https://minsh.example.org/`,
 and paste the key into the **Bearer token** field.
 
 <details>
-<summary>Grant Open WebUI access to one host</summary>
+<summary>Grant Open WebUI access to invoices and keep bank transfers private</summary>
 
-![API key form with only devhost.host selected](docs/api-key.png)
+![Open WebUI key with only crm.mcp/bin/invoice enabled on office.host](docs/api-key.png)
 
 </details>
 
