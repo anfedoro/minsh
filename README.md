@@ -1,10 +1,37 @@
 # MINSH — Machine Intelligence Shell
 
-MINSH gives your AI assistant one MCP tool to explore files and use services
-across your machines. Run the server yourself, connect a client on each host,
-and choose what each chat can reach.
+MINSH gives your AI agent **one MCP endpoint** for files and services across
+your machines. The agent sees a directory tree and uses one tool, `minsh`,
+to explore it, read files and call other MCP tools.
+
+You host the server yourself, or your organization runs it for your team.
+The owner or administrator chooses which hosts each API key can reach.
+Each host's local configuration controls which folders and tools it shares.
 
 [Start a server](#start-a-server) · [Install a client](#install-the-client) · [Connect a chat](#connect-a-chat)
+
+## Demo · Did we already pay this invoice?
+
+> Northline says we haven’t paid. I thought we had. Can you check and draft
+> a reply? Don’t send it.
+
+The answer is split across three machines. Watch the agent follow the invoice
+number from an email on a laptop to a scanned PDF on a file server. The scan
+reveals a different identifier that the bank needs to find the transfer.
+
+![An agent follows a payment reminder through mail, a scanned invoice, the CRM and the bank using one MINSH endpoint.](docs/payment-check.gif)
+
+[Download the 63-second video (MP4, 1080p)](https://raw.githubusercontent.com/anfedoro/minsh/main/docs/payment-check.mp4)
+
+Follow the commands in the lower left. The agent uses `find` to locate the
+PDF, then calls `/nas.host/ocr.mcp/bin/read` to extract the payment reference.
+On `office.host`, two MCP connectors reach the cloud CRM and the bank.
+The CRM still shows an open invoice. The bank shows one failed attempt and
+one settled payment. The agent drafts a reply and leaves it for you to send.
+
+*This replay uses 15 recorded MINSH calls from a development build. The
+scenario and data are fictional, the cloud APIs are simulated, and the chat
+was written for the demo.*
 
 ## One endpoint, multiple hosts
 
