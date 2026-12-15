@@ -178,6 +178,41 @@ function check(parent, title, checked) {
   return input;
 }
 
+function resourceGroup(resource, children, groupName) {
+  const service = resource.kind === "mcp";
+  const group = element(children.length ? "details" : "div", "", "mount");
+  const heading = element(children.length ? "summary" : "div", "", "mount-heading");
+  const label = element("span", "");
+  label.append(element("code", resource.path + "/"));
+  if (resource.description) label.append(element("small", resource.description));
+  const unit = service ? "tool" : "rule";
+  const count = children.length + " " + unit + (children.length === 1 ? "" : "s");
+  const mode = resource.mode || "No permissions";
+  heading.append(label, element("span", service ? count : mode + (children.length ? " · " + count : ""), "mount-meta"));
+  group.append(heading);
+  if (!children.length) return group;
+
+  group.name = groupName;
+  group.addEventListener("toggle", () => {
+    if (!group.open || group.querySelector(".mount-items")) return;
+    const list = element("div", "", "mount-items");
+    list.tabIndex = 0;
+    list.setAttribute("role", "region");
+    list.setAttribute("aria-label", resource.path + (service ? " tools" : " rules"));
+    for (const child of children) {
+      const row = element("div", "");
+      let detail = child.mode || "No permissions";
+      if (service) {
+        detail = child.available === undefined ? "Allowed · not checked" : child.available ? "Last seen" : "Missing from last listing";
+      }
+      row.append(element("code", child.path.slice(resource.path.length + 1)), element("small", detail));
+      list.append(row);
+    }
+    group.append(list);
+  });
+  return group;
+}
+
 function inventoryPanel(host) {
   const panel = element("details", "", "inventory");
   const inventory = host.inventory;
@@ -188,26 +223,32 @@ function inventoryPanel(host) {
       "Connect this host and refresh to see its resources."));
   } else {
     if (!inventory.resources.length) panel.append(element("small", "No resources shared."));
+    const mounts = new Map();
     for (const item of inventory.resources) {
-      const row = element("div", "", item.kind);
-      const name = item.path.split("/").slice(1).join("/") || item.path;
-      row.append(element("code", name + (["filesystem", "mcp"].includes(item.kind) ? "/" : "")));
-      let detail = item.description || "";
-      if (item.kind === "tool") {
-        detail = item.available === undefined ? "Allowed · not checked" : item.available ? "Last seen" : "Missing from last listing";
-      } else if (item.kind !== "mcp") {
-        detail = [item.mode || "No permissions", detail].filter(Boolean).join(" · ");
+      if (item.kind === "filesystem" || item.kind === "mcp") {
+        mounts.set(item.path, {resource: item, children: []});
+      } else {
+        mounts.get(item.path.split("/", 1)[0]).children.push(item);
       }
-      if (detail) row.append(element("small", detail));
-      panel.append(row);
+    }
+    for (const {resource, children} of mounts.values()) {
+      panel.append(resourceGroup(resource, children, "mounts-" + host.id));
     }
     const note = element("small", "Local permissions");
     note.append(hint("local permissions", "l lists entries, r reads text, s searches, i opens images and p opens PDFs. Create (c), write (w) and delete (d) are inactive. Tool status reflects the last discovery on this host."));
     panel.append(note);
   }
-  for (const count of host.services || []) {
-    panel.append(element("small", count.service + " · " + count.outcome + " · " + count.calls + " requests in 7 days"));
+  if (host.services?.length) {
+    const usage = element("details", "", "service-usage");
+    usage.append(element("summary", "Service activity · last 7 days"));
+    for (const count of host.services) {
+      usage.append(element("small", count.service + " · " + count.outcome + " · " + count.calls + " requests"));
+    }
+    panel.append(usage);
   }
+  panel.addEventListener("toggle", () => {
+    if (!panel.open) panel.querySelectorAll("details[open]").forEach(child => { child.open = false; });
+  });
   return panel;
 }
 
