@@ -10,7 +10,8 @@ fail() { echo "$*" >&2; exit 1; }
 case "$#:${1-}" in
   0:|1:--setup) stage=no ;;
   1:--stage) stage=yes ;;
-  *) fail "Use --setup or --stage." ;;
+  1:--update) stage=update ;;
+  *) fail "Use --setup, --stage or --update." ;;
 esac
 base=https://github.com/anfedoro/minsh/releases/download/client-v0.1.1
 case "$(uname -s)-$(uname -m)" in
@@ -23,19 +24,43 @@ esac
 dest=$HOME/.local/bin
 if [ "$stage" = yes ]; then
     dest=$dest/next
-else
+elif [ "$stage" = no ]; then
     case "$name" in
       minsh-darwin-*) config="$HOME/Library/Application Support/minsh"; state=$config ;;
       *) config="${XDG_CONFIG_HOME:-$HOME/.config}/minsh"; state="${XDG_STATE_HOME:-$HOME/.local/state}/minsh" ;;
     esac
     for f in "$config/config.toml" "$state/device_identity.json" "$state"/device_identity.pending.*.json "$state/credentials.json"; do
-        if [ -e "$f" ] || [ -L "$f" ]; then fail "Existing MINSH profile preserved. Use --stage for an update."; fi
+        if [ -e "$f" ] || [ -L "$f" ]; then fail "Existing MINSH profile preserved. Use --update or --stage."; fi
     done
     [ -t 0 ] || fail "Run setup in an interactive terminal."
 fi
 dest=${MINSH_BIN_DIR:-$dest}
 case "$dest" in /*) ;; *) fail "MINSH_BIN_DIR must be absolute." ;; esac
-if [ -e "$dest/minsh" ] || [ -L "$dest/minsh" ]; then fail "Existing minsh preserved in $dest."; fi
+bin=$dest/minsh
+checksum() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum=$(sha256sum < "$1")
+    else
+        sum=$(shasum -a 256 < "$1")
+    fi
+    echo "${sum%% *}"
+}
+if [ "$stage" = update ]; then
+    [ -f "$bin" ] && [ -x "$bin" ] && [ ! -L "$bin" ] || fail "Expected an installed executable at $bin."
+    old=$(checksum "$bin")
+    if [ "$old" = "$pin" ]; then echo "Already up to date: $bin"; exit 0; fi
+    [ ! -e "$bin.previous" ] && [ ! -L "$bin.previous" ] || fail "Archive $bin.previous before updating."
+    current=$("$bin" --version)
+    echo "$current" | awk -v target="${base##*client-v}" '
+        NR == 1 && $1 == "minsh" && $2 ~ /^[0-9]+[.][0-9]+[.][0-9]+$/ {
+            split($2, a, "[.]"); split(target, b, "[.]")
+            for (i=1; i<=3; i++) if (a[i]+0 != b[i]+0) exit (a[i]+0 > b[i]+0)
+        }
+        {exit 1}
+    ' || fail "Expected an older MINSH release. Use --stage for manual review."
+elif [ -e "$bin" ] || [ -L "$bin" ]; then
+    fail "Existing minsh preserved in $dest."
+fi
 umask 077
 mkdir -p "$dest"
 temp=$(mktemp "$dest/.minsh.XXXXXXXX")
@@ -43,15 +68,19 @@ trap 'rm -f "$temp"' EXIT
 trap 'exit 1' HUP INT TERM
 echo "Downloading $name"
 curl -q --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 --max-time 300 -o "$temp" "$base/$name"
-if command -v sha256sum >/dev/null 2>&1; then
-    sum=$(sha256sum < "$temp")
-else
-    sum=$(shasum -a 256 < "$temp")
-fi
-[ "${sum%% *}" = "$pin" ] || fail "MINSH checksum mismatch."
+actual=$(checksum "$temp")
+[ "$actual" = "$pin" ] || fail "MINSH checksum mismatch."
 chmod 755 "$temp"
-ln "$temp" "$dest/minsh"
-rm -f "$temp"
+if [ "$stage" = update ]; then
+    "$temp" config validate
+    [ "$(checksum "$bin")" = "$old" ] || fail "Installed client changed. Retry."
+    ln "$bin" "$bin.previous"
+    mv -f "$temp" "$bin"
+    echo "Backup: $bin.previous"
+else
+    ln "$temp" "$bin"
+    rm -f "$temp"
+fi
 trap - EXIT HUP INT TERM
 echo "Installed $dest/minsh"
 if [ "$stage" = no ]; then
@@ -66,9 +95,10 @@ exit 0
 & {
     $ErrorActionPreference = 'Stop'
     if ($env:OS -ne 'Windows_NT') { throw 'On Linux and macOS use sh.' }
-    if ($args.Count -gt 1 -or ($args.Count -eq 1 -and $args[0] -notin '--setup','--stage')) {
-        throw 'Use --setup or --stage.'
+    if ($args.Count -gt 1 -or ($args.Count -eq 1 -and $args[0] -notin '--setup','--stage','--update')) {
+        throw 'Use --setup, --stage or --update.'
     }
+    $update = $args.Count -eq 1 -and $args[0] -eq '--update'
     $stage = $args.Count -eq 1 -and $args[0] -eq '--stage'
     $base = 'https://github.com/anfedoro/minsh/releases/download/client-v0.1.1'
     $arch = $env:PROCESSOR_ARCHITEW6432
@@ -82,9 +112,9 @@ exit 0
     $dest = Join-Path $profileDir 'bin'
     if ($stage) {
         $dest = Join-Path $dest 'next'
-    } else {
+    } elseif (!$update) {
         foreach ($file in 'config.toml','device_identity.json','credentials.json') {
-            if (Test-Path -LiteralPath (Join-Path $profileDir $file)) { throw 'Existing MINSH profile preserved. Use --stage for an update.' }
+            if (Test-Path -LiteralPath (Join-Path $profileDir $file)) { throw 'Existing MINSH profile preserved. Use --update or --stage.' }
         }
         if (Test-Path (Join-Path $profileDir 'device_identity.pending.*.json')) { throw 'Pending enrollment preserved.' }
         if ([Console]::IsInputRedirected) { throw 'Run setup in an interactive terminal.' }
@@ -94,19 +124,39 @@ exit 0
         $dest = $env:MINSH_BIN_DIR
     }
     $bin = Join-Path $dest 'minsh.exe'
-    if (Test-Path -LiteralPath $bin) { throw "Existing minsh preserved in $dest." }
+    if ($update) {
+        $item = Get-Item -LiteralPath $bin -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected a regular MINSH executable.' }
+        $old = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
+        if ($old -eq $pin) { Write-Host "Already up to date: $bin"; return }
+        $backup = Join-Path $dest 'minsh.previous.exe'
+        if (Test-Path -LiteralPath $backup) { throw "Archive $backup before updating." }
+        $current = & $bin --version
+        if ($LASTEXITCODE -or $current -notmatch '^minsh ([0-9]+[.][0-9]+[.][0-9]+)( |$)' -or
+            [version]$Matches[1] -ge [version]($base.Split('v')[-1])) {
+            throw 'Expected an older MINSH release. Use --stage for manual review.'
+        }
+    } elseif (Test-Path -LiteralPath $bin) { throw "Existing minsh preserved in $dest." }
     [void][IO.Directory]::CreateDirectory($dest)
-    $temp = Join-Path $dest ([IO.Path]::GetRandomFileName())
+    $temp = Join-Path $dest ([IO.Path]::GetRandomFileName() + '.exe')
     try {
         Write-Host "Downloading $name"
         Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $temp -TimeoutSec 300
         if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -ne $pin) { throw 'MINSH checksum mismatch.' }
-        [IO.File]::Move($temp, $bin)
+        if ($update) {
+            & $temp config validate
+            if ($LASTEXITCODE) { throw 'MINSH configuration validation failed.' }
+            if ((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash -ne $old -or (Test-Path -LiteralPath $backup)) { throw 'Installation changed. Retry.' }
+            [IO.File]::Replace($temp, $bin, $backup)
+            Write-Host "Backup: $backup"
+        } else {
+            [IO.File]::Move($temp, $bin)
+        }
     } finally {
         if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
     }
     Write-Host "Installed $bin"
-    if (!$stage) {
+    if (!$stage -and !$update) {
         & $bin init
         if ($LASTEXITCODE) { throw 'MINSH initialization stopped.' }
         & $bin config validate

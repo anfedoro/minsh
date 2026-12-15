@@ -57,3 +57,59 @@ def test_stage_client(tmp_path, platform, target):
     assert os.access(dest / "minsh", os.X_OK)
     assert stage(test_script).returncode
     assert (dest / "minsh").read_bytes() == fixture
+
+
+def test_update_client(tmp_path):
+    dest = tmp_path / "test bin"
+    dest.mkdir()
+    client = dest / "minsh"
+    backup = dest / "minsh.previous"
+    profile = tmp_path / "config.toml"
+    profile.write_text("unchanged")
+    script = (ROOT / "install").read_text()
+    pin = next(s for s in script.splitlines() if "name=minsh-linux-amd64;" in s).split("pin=")[1].split()[0]
+    new = tmp_path / "download"
+    new.write_text('#!/bin/sh\n[ "$*" = "config validate" ] && [ -f "$HOME/config.toml" ]\n')
+    verified = script.replace(pin, hashlib.sha256(new.read_bytes()).hexdigest())
+    for name, body in {
+        "uname": 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac',
+        "curl": 'while [ "$1" != -o ]; do shift; done; cp "$HOME/download" "$2"',
+    }.items():
+        tool = tmp_path / name
+        tool.write_text("#!/bin/sh\n" + body + "\n")
+        tool.chmod(0o700)
+
+    def update(text=verified):
+        return subprocess.run(
+            ["sh", "-c", text, "install", "--update"],
+            env=dict(HOME=str(tmp_path), PATH=f"{tmp_path}:{os.defpath}", MINSH_BIN_DIR=str(dest)),
+            capture_output=True,
+            timeout=10,
+        )
+
+    assert update().returncode
+    client.symlink_to(new)
+    assert update().returncode
+    client.unlink()
+    for version in ("dev", "1.2.3", "0.2.0.dev0"):
+        client.write_text(f"#!/bin/sh\necho minsh {version}\n")
+        client.chmod(0o700)
+        assert update().returncode
+    old = b"#!/bin/sh\necho 'minsh 0.1.0 (source local)'\n"
+    client.write_bytes(old)
+    assert update(script).returncode
+    profile.unlink()
+    assert update().returncode
+    assert client.read_bytes() == old and not backup.exists()
+    profile.write_text("unchanged")
+    backup.write_text("other")
+    assert update().returncode and backup.read_text() == "other"
+    backup.unlink()
+    result = update()
+    assert result.returncode == 0, result.stderr
+    assert client.read_bytes() == new.read_bytes()
+    assert b"Already up to date" in update().stdout
+    assert backup.read_bytes() == old and profile.read_text() == "unchanged"
+    assert not list(dest.glob(".minsh.*"))
+    backup.replace(client)
+    assert client.read_bytes() == old
