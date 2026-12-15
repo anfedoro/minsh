@@ -112,7 +112,8 @@ function closeTip() {
 
 function hint(title, message) {
   const wrap = element("span", "", "hint");
-  const button = element("button", "i", "info");
+  const button = element("button", "", "info");
+  button.append($("info-icon").content.cloneNode(true));
   const tip = element("span", message, "tip");
   tip.hidden = true;
   tip.id = "tip-" + ++tipNumber;
