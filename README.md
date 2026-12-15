@@ -6,8 +6,8 @@ expects, and run it by path. Every command goes through one MCP tool, `minsh`,
 at a single self-hosted endpoint.
 
 You run the server yourself, or an administrator runs it for your team.
-You choose which hosts each API key can reach. Each host controls which
-folders and tools it shares.
+You choose which hosts, folders and tools each API key can reach.
+Each host controls what it shares.
 
 [What the agent sees](#what-the-agent-sees) · [Start a server](#start-a-server) · [Install a client](#install-the-client) · [Connect a chat](#connect-a-chat)
 
@@ -191,18 +191,14 @@ permissions and never runs programs from shared directories.
 
 ## Start a server
 
-The demo and console screenshots show **0.2.0 in development**.
-The public downloads below install server **0.1.0** and client **0.1.1**.
-Those versions support host selection. The resource tree and per-tool
-key controls require the development build.
-
 On a Linux x64 server with Docker Compose, download and verify
-[MINSH 0.1.0](https://github.com/anfedoro/minsh/releases/tag/v0.1.0).
+[MINSH 0.2.0](https://github.com/anfedoro/minsh/releases/tag/v0.2.0).
 
 ```sh
 mkdir minsh-personal && cd minsh-personal
-curl -fLO https://github.com/anfedoro/minsh/releases/download/v0.1.0/minsh-server.tar.gz
-echo '3f336f0fd7aab8c15b52d84f58e6b915b29a4959518b8b75fec34de2f573bfd9  minsh-server.tar.gz' | sha256sum -c - &&
+curl -fLO https://github.com/anfedoro/minsh/releases/download/v0.2.0/minsh-server.tar.gz
+curl -fLO https://github.com/anfedoro/minsh/releases/download/v0.2.0/RELEASE.sha256
+grep '  minsh-server.tar.gz$' RELEASE.sha256 | sha256sum -c - &&
   tar -xzf minsh-server.tar.gz && sh load-server.sh && cp server.env.example .env
 ```
 
@@ -223,7 +219,7 @@ terminal output to register your passkey. Return to `/admin` to sign in.
 On each machine you want to connect, open a terminal as your regular user.
 The same [installer](https://raw.githubusercontent.com/anfedoro/minsh/main/install)
 selects the x64 or ARM64 binary, checks its SHA-256 and starts setup.
-Existing installations and profiles are preserved.
+For an existing installation, follow the [update steps](docs/guide.md#update-or-remove-a-packaged-client).
 
 **Linux or macOS**
 
@@ -251,7 +247,7 @@ the machine. Keep the terminal open while using the client.
 ## Connect a chat
 
 In **API keys**, select the hosts for this chat and create a key.
-On the development build, use [Custom access](docs/guide.md#choose-what-a-key-can-use)
+Use [Custom access](docs/guide.md#choose-what-a-key-can-use)
 to grant only the needed folders and tools.
 Copy it now. MINSH shows it once.
 

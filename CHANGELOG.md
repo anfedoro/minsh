@@ -1,17 +1,67 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
-- Inspect each host's resources, expand MCP tools, manage per-key folder
-  and tool permissions, review activity and delete revoked hosts.
-- Use compact replies or request structured results with `--json`.
-  Read specific lines and render PDF pages as PNG images.
-- Check the running client and tunnel separately with `minsh service status`.
-  Linux service commands can locate the user's bus when session variables
-  are missing.
-- Update a packaged client with `install --update`. The installer validates
-  the default profile and keeps the previous executable for rollback.
-- Update the server's locked MCP, PyJWT and certifi dependencies.
+A chat can now look up an invoice on a host without gaining access to the
+bank connector on that same machine. The host sets the maximum permissions.
+Each API key can narrow them further.
+
+### Owner console and access control
+
+- Expand **Hosts → Resources** to see a connected client's OS, architecture,
+  read-only folders, path rules, MCP services and individual tools. Expand only
+  the services you need. The console uses the client's inventory without
+  browsing files or starting providers.
+- Expand a key under **API keys → Active keys**. Choose **Custom access**
+  for individual tools and folder operations, or **Full access** for all
+  current and future resources permitted locally. Saving Full access replaces
+  that host's custom rules. New host selections default to Custom access.
+- Review seven-day activity by host and service, recent access changes and
+  inline help. Revoke a host to disconnect it and remove its key assignments.
+  You can then delete the revoked entry.
+- Use local `minsh chmod` or TOML rules to restrict paths, text search,
+  image and PDF reads, and individual MCP tools. The remote client reloads
+  local policy and reconnects. Restart standalone stdio sessions manually.
+- Restrictions apply to discovery, tool help, execution, pipelines and
+  background jobs. Changing a key's grant on one host invalidates its old
+  job paths and listing cursors there. Other hosts keep their own histories.
+
+### Virtual shell
+
+- Commands and pipelines return compact text by default. Append `--json`
+  for structured results. Filters still receive structured data internally.
+  Images remain native MCP content. Updated command help and `AGENTS.md`
+  explain the output modes.
+- Sort `ls` by size or time, display human-readable sizes, list recursively,
+  and limit `tree` depth or show directories only. Filter `find` by name
+  without case sensitivity, type, depth, size or modification time.
+- Use `find -exec` on complete results from one filesystem mount with
+  built-in text readers only. It cannot run host programs or MCP tools.
+- Search with `grep` using case-insensitive, inverted, count, filename and
+  context modes. Use numbered lines with `cat -n` and `--format png` for PDF
+  page images. Read files with `head`, `tail` and `wc`, transform output with
+  read-only `sed`, compare two files with `diff`, and use the new sorting,
+  counting and duplicate-handling options in pipelines.
+
+### Installation, diagnostics and dependencies
+
+- The cross-platform installer supports `--update`. It verifies the pinned
+  binary, validates the default profile and retains the old executable for
+  rollback. It preserves configuration and enrollment. Stop the client
+  before switching and restart it afterwards.
+- `minsh service status` separates service and tunnel state. It reports the
+  running build, PID, executable and config paths, host, server origin,
+  process uptime, connected time and last error category when available.
+  `minsh status` also reports the detached client separately.
+- Linux service commands can locate the current user's systemd bus when
+  session variables are absent. They check ownership and permissions and
+  preserve explicit session settings.
+- Updated the locked Python dependencies to MCP 1.30.0, PyJWT 2.15.0 and
+  certifi 2026.10.18. The client includes the Windows profile, job locking
+  and file access fixes from client 0.1.1.
+- The README follows a payment check across three hosts, with a video,
+  the agent's commands and sample responses. The guide shows the new
+  resource tree, key controls, service diagnostics and update procedure.
 
 ## Client 0.1.1
 

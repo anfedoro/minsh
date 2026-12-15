@@ -2,11 +2,9 @@
 
 [Quick start](../README.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide follows the **0.2.0 development build**. The download links
-still install server **0.1.0** and client **0.1.1**. The resource tree,
-per-key tool permissions and detailed service status below require the
-development build. For the published server, see the
-[0.1.0 guide](https://github.com/anfedoro/minsh/blob/v0.1.0/docs/guide.md).
+This guide covers MINSH server and client **0.2.0**.
+[Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
+requires preserving the server database and the client profile.
 
 ## Server installation
 
@@ -34,7 +32,7 @@ with support for discoverable passkeys and WebAuthn JSON methods.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.1.0/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.2.0/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -239,7 +237,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The original v0.1.0 server distribution includes a separate offline installer
+The 0.2.0 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -617,9 +615,9 @@ find /devhost.host/projects -name '*.pdf'
 grep /devhost.host/projects 'Router'
 cat /devhost.host/projects/main.go --lines 1-20
 cat /devhost.host/projects/design.pdf
-cat /devhost.host/projects/design.pdf --pages 2 --format image
+cat /devhost.host/projects/design.pdf --pages 2 --format png
 echo '{"pages":[2],"format":"image"}' | cat /devhost.host/projects/design.pdf
-cat /devhost.host/projects/design.pdf --pages 2 --format image
+cat /devhost.host/projects/design.pdf --pages 2 --format png
 cat /devhost.host/codebase.mcp/bin/search_graph
 /devhost.host/codebase.mcp/bin/search_graph --help
 /devhost.host/codebase.mcp/bin/search_graph --project demo --query Router
@@ -713,7 +711,7 @@ apply independently of Git ignore files.
 
 Input supplied via `echo` is one JSON object. The first
 operation determines the host. Output filters run on that host. Supported
-filters are `grep`, `grep -E`, `sort`, `uniq`, `wc -l`, `head`, `tail` and a
+filters include `grep`, `sort`, `uniq`, `wc`, `sed`, `head`, `tail` and a
 limited `jq` for field paths, array iteration and zero-based array indexes.
 For example, `.results[].name` selects a field from every result and
 `.rows[][0]` selects the first column of every row. An out-of-range index
@@ -753,6 +751,13 @@ current digest. File contents, tool results and job data are never cached
 by the server.
 
 ## Upgrade from earlier MINSH builds
+
+For 0.1.x, upgrade the server first, then [update each client](#update-or-remove-a-packaged-client).
+Existing active host grants keep **Full access**. Review them under **API keys**.
+Older clients cannot show their resource tree or serve requests with custom
+rules. After both sides are updated, choose **Custom access** to restrict
+a grant. For integrations that read MCP structured content, append `--json`
+to the command.
 
 Back up the database while the server is stopped. Preserve the existing
 client binary, state and TOML separately. Use the new shell-capable client
