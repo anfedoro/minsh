@@ -21,9 +21,13 @@ reference. A scanned PDF on the file server connects the two.
 
 ![An agent follows a payment reminder through mail, a scanned invoice, the CRM and the bank using one MINSH endpoint.](docs/payment-check.gif)
 
-*The demo replays 15 recorded MINSH calls from a development build. The data
-is fictional, the cloud APIs are simulated, and the chat was written for
-the demo.*
+**The demo replays a real end-to-end MINSH session.** Codex sent 15 commands
+through a single MINSH endpoint running a development build. MINSH clients
+on three containerized hosts called their local MCP services and returned
+the results to the agent through that same endpoint.
+
+The demo uses fictional data and simulated CRM and bank APIs. We wrote the
+on-screen dialogue to illustrate the recorded calls and results.
 
 ## What the agent sees
 
