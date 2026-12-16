@@ -795,6 +795,17 @@ func TestFiltersAndLimits(t *testing.T) {
 	}
 }
 
+func TestLineCountBounds(t *testing.T) {
+	for _, raw := range []string{"0", "65537", "4294967295", "4294967296"} {
+		if n, ok := lineCount([]string{"head", "-n", raw}); ok || n != 0 {
+			t.Errorf("invalid count %s returned (%d, %t)", raw, n, ok)
+		}
+	}
+	if n, ok := lineCount([]string{"tail", "-65536"}); !ok || n != maxRows {
+		t.Errorf("maximum count returned (%d, %t)", n, ok)
+	}
+}
+
 func TestRejectInvalidPipelineBeforeCall(t *testing.T) {
 	p, _, counter := fixture(t)
 	e, err := Open(p, "test")

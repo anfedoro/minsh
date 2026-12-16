@@ -86,7 +86,10 @@ func lineCount(f []string) (int, bool) {
 		return 0, false
 	}
 	n, err := strconv.ParseUint(raw, 10, 32)
-	return int(n), err == nil && n > 0 && n <= maxRows
+	if err != nil || n == 0 || n > maxRows {
+		return 0, false
+	}
+	return int(n), true
 }
 
 type filter struct {

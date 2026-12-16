@@ -34,6 +34,7 @@ def local_certificate(directory):
     pem = directory / "localhost.pem"
     pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.minimum_version = ssl.TLSVersion.TLSv1_2
     with tempfile.NamedTemporaryFile(dir=directory) as secret:
         secret.write(
             key.private_bytes(
