@@ -1,7 +1,7 @@
 name: minsh
 
 x-server: &server
-  image: ${MINSH_IMAGE:-minsh-server:local}
+  image: ${MINSH_IMAGE:-ghcr.io/anfedoro/minsh-server:latest}
   user: "10001:10001"
   environment:
     MINSH_HOST: ${MINSH_HOST:-0.0.0.0}
@@ -34,11 +34,10 @@ x-server: &server
 services:
   server:
     <<: *server
-    build: .
     init: true
     restart: unless-stopped
     ports:
-      - "${MINSH_PORT:-3600}:${MINSH_PORT:-3600}"
+      - "${MINSH_BIND_ADDRESS:-127.0.0.1}:${MINSH_PORT:-3600}:${MINSH_PORT:-3600}"
   admin:
     <<: *server
     profiles: [admin]

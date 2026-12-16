@@ -3,6 +3,7 @@
 .gitattributes
 .github/workflows/check.yml
 .github/workflows/install.yml
+.github/workflows/publish-server.yml
 .gitignore
 .python-version
 CHANGELOG.md
@@ -212,6 +213,8 @@ deploy/load-server.sh
 deploy/minsh-admin
 deploy/minsh-server.service
 deploy/package_server.py
+deploy/publish_server.py
+deploy/release-signers
 deploy/server.env.example
 deploy/source-files.txt
 deploy/verify.py

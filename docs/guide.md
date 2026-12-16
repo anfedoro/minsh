@@ -30,6 +30,22 @@ request frame ID. The event excludes the command, host, caller and response.
 For local development use `http://localhost:3600`. Use a current browser
 with support for discoverable passkeys and WebAuthn JSON methods.
 
+### Docker Compose from GHCR (Linux x86-64)
+
+Follow the [quick start](../README.md#start-a-server) for a release with a
+public container image. The repository's `compose.yaml` runs both services
+from the same image. Set `MINSH_IMAGE=ghcr.io/anfedoro/minsh-server:latest`
+or substitute a published version for `latest`. For an immutable pin use
+`ghcr.io/anfedoro/minsh-server@sha256:…` with the registry manifest digest.
+Use a unique, stable `COMPOSE_PROJECT_NAME` in `.env` to keep the state volume.
+The host port binds to `127.0.0.1` by default. If a separate reverse proxy
+needs access, set `MINSH_BIND_ADDRESS` to the server's private address and
+restrict the port to that proxy.
+
+Follow [backup and upgrade](#backup-and-upgrade) for an existing installation.
+When changing installation methods keep the previous project name, volume
+and public origin. Stop the old instance before starting its replacement.
+
 ### Offline Docker Compose package (Linux x86-64)
 
 Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.2.0/minsh-server.tar.gz). The target
@@ -76,18 +92,24 @@ docker compose ps
 ```
 
 Keep the recovery phrase offline. Open the one-time link from the
-terminal in your browser to register the owner. For an update, stop
-the server and create a private SQLite backup with an unused filename.
+terminal in your browser to register the owner.
+
+### Backup and upgrade
+
+Before changing the image, stop the server and create a private SQLite
+backup with an unused filename.
 
 ```sh
 docker compose stop server
-docker compose run --rm --entrypoint python admin /opt/minsh/check-upgrade.py --backup /var/lib/minsh/before-upgrade.db
+docker compose run --rm --pull never --entrypoint python admin /opt/minsh/check-upgrade.py --backup /var/lib/minsh/before-upgrade.db
 docker compose cp server:/var/lib/minsh/before-upgrade.db ./before-upgrade.db
 ```
 
-Keep the exported backup in protected storage outside this volume. Load
-the verified new package in a fresh directory, copy the existing `.env`
-and run `docker compose up -d server`. Skip `init` on updates. Retain the
+Keep the exported backup in protected storage outside this volume.
+For GHCR, update the image pin and run `docker compose pull server`.
+For offline installations, load the verified new package in a fresh
+directory and copy the existing `.env`. In either case run
+`docker compose up -d --pull never server`. Skip `init` on updates. Retain the
 previous package for compatible rollbacks. See [upgrade notes](#upgrade-from-earlier-minsh-builds).
 Never delete the state volume during an update.
 
@@ -134,13 +156,16 @@ Compose project and keep its state volume. Set the public origin in the
 project's `.env` or export it in your shell. Shell values take precedence.
 `MINSH_HOST` sets the listener inside the container. Keep it at `0.0.0.0`
 for Docker forwarding. Compose publishes `MINSH_PORT` (default 3600) on
-all host interfaces. Restrict inbound traffic to the trusted reverse proxy.
+loopback unless you override `MINSH_BIND_ADDRESS`. For existing source
+installations, set `MINSH_IMAGE=minsh-server:local` in `.env` before using
+the updated Compose file to keep running local builds.
 
 ```sh
 export MINSH_PUBLIC_BASE_URL=https://minsh.example.org
-docker compose build server
-docker compose run --rm admin init
-docker compose up -d server
+export MINSH_IMAGE=minsh-server:local
+docker build --target development --tag "$MINSH_IMAGE" .
+docker compose run --rm --pull never admin init
+docker compose up -d --pull never server
 docker compose ps
 ```
 

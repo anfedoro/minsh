@@ -191,8 +191,25 @@ permissions and never runs programs from shared directories.
 
 ## Start a server
 
-On a Linux x64 server with Docker Compose, download and verify
-[MINSH 0.2.0](https://github.com/anfedoro/minsh/releases/tag/v0.2.0).
+Use Docker Compose on Linux x86-64. Choose one installation method.
+
+**From GitHub Container Registry** · For releases with a public
+[`minsh-server` image](https://github.com/anfedoro/minsh/pkgs/container/minsh-server),
+download just the Compose file and pull the image. No source checkout or build is required.
+
+```sh
+mkdir minsh-personal && cd minsh-personal
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/anfedoro/minsh/main/compose.yaml
+printf '%s\n' 'COMPOSE_PROJECT_NAME=minsh-personal' 'MINSH_PUBLIC_BASE_URL=http://localhost:3600' > .env
+docker compose pull server
+```
+
+Compose defaults to `ghcr.io/anfedoro/minsh-server:latest`. To pin a release,
+set `MINSH_IMAGE` in `.env` to a published version or digest before pulling.
+
+**Offline** · [MINSH 0.2.0](https://github.com/anfedoro/minsh/releases/tag/v0.2.0)
+includes the image and a standalone Compose file. Download the archive on a
+connected machine and transfer it to the server if needed.
 
 ```sh
 mkdir minsh-personal && cd minsh-personal
@@ -201,13 +218,13 @@ echo 'eea5ac8e1299bb862cc8df8b83d9043fa4aa2f44465a93555e105e45c6e791d9  minsh-se
   tar -xzf minsh-server.tar.gz && sh load-server.sh && cp server.env.example .env
 ```
 
-For remote access, point your HTTPS reverse proxy at `127.0.0.1:3600`,
+**First start** · For remote access, point your HTTPS reverse proxy at `127.0.0.1:3600`,
 enable WebSocket upgrades and set `MINSH_PUBLIC_BASE_URL` in `.env` to
 your HTTPS origin. For a local trial, keep `http://localhost:3600`.
 
 ```sh
-docker compose run --rm admin init
-docker compose up -d server
+docker compose run --rm --pull never admin init
+docker compose up -d --pull never server
 ```
 
 Save the recovery passphrase offline. Open the one-time link in the

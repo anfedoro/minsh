@@ -224,6 +224,42 @@ For local rehearsals use `--snapshot` instead of `--commit "$COMMIT"` in
 both commands, a disposable key and the printed `minsh-snapshot-VERSION`
 namespace. A snapshot signature cannot validate a release.
 
+### Publish the server image
+
+Attach the entire signed distribution, including `minsh-server.tar.gz`, to
+a draft server release before publishing it. Use a stable `vX.Y.Z` tag
+pointing to the signed commit. Publish from the GitHub UI or your authenticated
+release CLI. The [server workflow](../.github/workflows/publish-server.yml)
+runs on release publication. Normal pushes, client tags and prereleases
+do not publish images. A release created with another workflow's default
+`GITHUB_TOKEN` needs a manual dispatch.
+
+The workflow verifies the signed file set against
+[`deploy/release-signers`](../deploy/release-signers), checks the revision,
+compares the source with the Git tree and validates the server bundle.
+When rotating the signing key, review the new public key independently
+before updating the trusted signer file. Keep the private key offline.
+To rehearse verification with a local tag and its downloaded assets,
+without Docker or registry credentials, run
+
+```sh
+python3.14 -m deploy.publish_server v0.2.0 --check dist/download
+```
+
+GitHub Actions loads the signed Linux amd64 image and pushes it using
+the repository's temporary token with `packages: write`. It checks the
+remote config digest against the saved image ID. A conflicting version
+tag stops publication. Only the server release marked **Latest** can
+update `ghcr.io/anfedoro/minsh-server:latest`. A registry manifest digest
+and a Docker image ID identify different objects.
+
+On the first publication, open **Packages → minsh-server → Package settings**
+on GitHub and change visibility to **Public** for anonymous pulls. Confirm
+the version tag works without credentials before advertising it. To retry
+or publish a previously signed release, use **Actions → Publish MINSH Server
+→ Run workflow** on `main` and enter its server tag, for example `v0.2.0`.
+The workflow leaves the original release assets intact.
+
 ## Optional agent comparison
 
 Run `uv run --locked python -m tests.agent_compare --binary /absolute/path/to/minsh`

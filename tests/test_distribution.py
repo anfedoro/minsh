@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from deploy import publish_server
 from deploy.build import MANIFEST, source_archive
 from deploy.distribution import SERVER, SUMS, assemble, check_commit, manifest, verify
 from deploy.package_server import image_labels, prepare, write_bundle_files
@@ -150,6 +151,89 @@ def test_release_revision(tmp_path, package, monkeypatch):
         verify(out, signers, version, "b" * 40)
     with pytest.raises(subprocess.CalledProcessError):
         verify(out, signers, version, None)
+
+
+def test_verified_image_uses_signed_archive(tmp_path, package, monkeypatch):
+    release, server, version, _ = package
+    commit = "1" * 40
+    out = tmp_path / "dist"
+    signers = tmp_path / "trusted"
+    checked = []
+
+    def check(source, revision):
+        assert source.read_bytes() == (release / f"minsh-{version}.tar.gz").read_bytes()
+        checked.append(revision)
+
+    monkeypatch.setattr("deploy.distribution.check_commit", check)
+    monkeypatch.setattr(publish_server, "check_commit", check)
+    monkeypatch.setattr(publish_server, "SIGNERS", signers)
+    domain = assemble(release, server, out, commit)
+    sign(out, domain, signers)
+    image, identity = publish_server.verified_image(
+        out, version, commit, tmp_path / "ok"
+    )
+    assert checked == [commit, commit]
+    assert (
+        identity
+        == json.loads((tmp_path / "bundle/server.json").read_bytes())["image_id"]
+    )
+    assert image.read_bytes() == (tmp_path / "bundle/minsh-server.tar").read_bytes()
+    with pytest.raises(ValueError, match="revision"):
+        publish_server.verified_image(out, version, "2" * 40, tmp_path / "wrong")
+    (out / SERVER).write_bytes(b"modified")
+    with pytest.raises(ValueError, match="signed manifest"):
+        publish_server.verified_image(out, version, commit, tmp_path / "tampered")
+
+
+@pytest.mark.parametrize("tag", ["client-v1.2.3", "v1.2.3-rc1", "v1.2", "main", ""])
+def test_publication_requires_server_version(tag):
+    with pytest.raises(ValueError, match="stable"):
+        publish_server.version_for(tag)
+
+
+def test_registry_publication(monkeypatch):
+    identity = "sha256:" + "1" * 64
+    version = publish_server.IMAGE + ":1.2.3"
+    latest = publish_server.IMAGE + ":latest"
+    registry = {}
+    pushed = []
+
+    def docker(cmd, **kwargs):
+        ref = cmd[-1]
+        if cmd[1:5] == ["buildx", "imagetools", "inspect", "--raw"]:
+            if ref not in registry:
+                return subprocess.CompletedProcess(
+                    cmd, 1, stderr=f"ERROR: {ref}: not found\n"
+                )
+            data = json.dumps({"config": {"digest": registry[ref]}})
+            return subprocess.CompletedProcess(cmd, 0, stdout=data)
+        if cmd[1:3] == ["image", "tag"]:
+            assert cmd[3] == identity
+        else:
+            assert cmd[1:3] == ["image", "push"]
+            registry[ref] = identity
+            pushed.append(ref)
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "v1.2.3\n")
+    publish_server.publish("v1.2.3", identity)
+    assert pushed == [version, latest]
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "v1.2.4\n")
+    publish_server.publish("v1.2.3", identity)
+    assert pushed == [version, latest]
+    with pytest.raises(ValueError, match="overwrite"):
+        publish_server.publish("v1.2.3", "sha256:" + "2" * 64)
+    assert pushed == [version, latest]
+
+
+def test_registry_error_is_not_an_absent_tag(monkeypatch):
+    def denied(cmd, **kwargs):
+        assert cmd[1] == "buildx"
+        return subprocess.CompletedProcess(cmd, 1, stderr="unauthorized")
+
+    monkeypatch.setattr(subprocess, "run", denied)
+    with pytest.raises(RuntimeError, match="unauthorized"):
+        publish_server.publish("v1.2.3", "sha256:" + "1" * 64)
 
 
 def test_signed_snapshot(tmp_path, package):
