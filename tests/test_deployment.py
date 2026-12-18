@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 from mcp import ClientSession
+from mcp.types import ElicitResult
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
@@ -25,6 +26,94 @@ from deploy.verify import client_command
 from tests.client_release import release_server
 from tests.owner_support import Authenticator
 from tests.tls_pilot import LoopbackTLS
+
+
+async def check_approvals(base, chat, key, other_key, call, calls, change, host, target):
+    dialogs = []
+    answers = iter([("decline", False), ("cancel", False), ("accept", False), ("accept", True)])
+
+    async def decide(ctx, params):
+        dialogs.append(params)
+        action, confirmed = next(answers)
+        return ElicitResult(action=action, content={"confirmed": confirmed})
+
+    async with (
+        streamable_http_client(base + "/", http_client=chat) as (r, w, get_session),
+        ClientSession(r, w, elicitation_callback=decide) as session,
+    ):
+        await session.initialize()
+        assert get_session()
+        mismatch = await chat.post(base + "/", headers={
+            "Authorization": "Bearer " + other_key, "Mcp-Session-Id": get_session(),
+            "Accept": "application/json, text/event-stream",
+        }, json={"jsonrpc": "2.0", "id": 8, "method": "ping"})
+        assert mismatch.status_code == 404
+        # A form-capable application still needs the operator's opt-in.
+        assert (await session.call_tool("minsh", {"command": call})).isError
+        assert not dialogs and calls.read_text() == "1"
+        await change("grant-hosts", id=key.split("_")[1], hosts=[host], trusted_hosts=[host])
+        for i in range(4):
+            async with asyncio.timeout(10):
+                result = await session.call_tool("minsh", {"command": call})
+            assert len(dialogs) == i + 1, result
+            assert target in dialogs[-1].message and "permission-check" not in dialogs[-1].message
+            assert result.isError == (i != 3)
+            assert calls.read_text() == ("11" if i == 3 else "1")
+
+    counter = 0
+
+    async def request(method="tools/call", command=call, token=None, credential=key, confirmed=True):
+        nonlocal counter
+        counter += 1
+        version = "2026-07-28"
+        headers = {"Authorization": "Bearer " + credential, "Mcp-Method": method,
+                   "MCP-Protocol-Version": version, "Accept": "application/json, text/event-stream"}
+        params = {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": {"name": "fixture", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}},
+        }}
+        if method == "tools/call":
+            headers["Mcp-Name"] = "minsh"
+            params.update(name="minsh", arguments={"command": command})
+        if token:
+            params.update(requestState=token, inputResponses={"approval": {
+                "action": "accept", "content": {"confirmed": confirmed},
+            }})
+        response = await chat.post(base + "/", headers=headers, json={
+            "jsonrpc": "2.0", "id": counter, "method": method, "params": params,
+        }, timeout=10)
+        response.raise_for_status()
+        return response.json()["result"]
+
+    assert "2026-07-28" in (await request("server/discover"))["supportedVersions"]
+    assert (await request("tools/list"))["tools"][0]["name"] == "minsh"
+    initial = await request()
+    assert initial["resultType"] == "input_required" and "permission-check" not in str(initial)
+    assert initial["inputRequests"]["approval"]["method"] == "elicitation/create"
+    token = initial["requestState"]
+    assert (await request(token=token, credential=other_key))["isError"]
+    assert (await request(token=token, command=call+"2"))["isError"]
+    assert (await request(token=token))["isError"]
+    token = (await request())["requestState"]
+    assert (await request(token=token, confirmed="true"))["isError"]
+    assert calls.read_text() == "11"
+    token = (await request())["requestState"]
+    results = await asyncio.gather(request(token=token), request(token=token))
+    assert sum(not r.get("isError") for r in results) == 1
+    assert calls.read_text() == "111"
+    command = "nohup " + call + " --json"
+    pending = await request(command=command)
+    assert "structuredContent" not in pending and calls.read_text() == "111"
+    launched = await request(command=command, token=pending["requestState"])
+    assert "/proc/" in launched["structuredContent"]["path"]
+    async with asyncio.timeout(5):
+        while calls.read_text() != "1111":
+            await asyncio.sleep(.05)
+    token = (await request())["requestState"]
+    await change("grant-hosts", id=key.split("_")[1], hosts=[host], rules={host: {target: "x"}})
+    assert (await request(token=token))["isError"]
+    assert calls.read_text() == "1111"
 
 
 @contextlib.asynccontextmanager
@@ -1076,10 +1165,12 @@ mcp.run(transport="stdio")
                 await session2.initialize()
                 assert not (await session2.call_tool("minsh", {"command": call})).isError
             assert (await run(call)).isError
+            await check_approvals(base, chat, key, second["key"], call, calls,
+                                  change, host, target)
             await change("grant-hosts", id=key.split("_")[1], hosts=[host], rules={host: {}})
             denied = await run(call)
             assert denied.isError and "confirmation" not in denied.content[0].text
-            assert calls.read_text() == "1"
+            assert calls.read_text() == "1111"
             # Stop the client before revocation. Exercise the saved credentials
             # with a valid profile so a local config error cannot pass this test.
             restarted.terminate()

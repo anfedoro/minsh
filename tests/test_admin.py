@@ -447,6 +447,8 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
 
         for invalid in [
             {"full_access": [target]},
+            {"trusted_hosts": ["other"]},
+            {"trusted_hosts": True},
             {"full_access": [target], "rules": rules},
             {"full_access": ["other"], "rules": {}},
             {"full_access": [target, target], "rules": {}},
@@ -473,3 +475,12 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
         assert (await post(client, "create-key", label="Full", **full)).status_code == 200
         created = next(k for k in (await state(client))["keys"] if k["label"] == "Full")
         assert created["rules"] == {} and created["hosts"] == [target]
+        assert not created["trusted_hosts"]
+        response = await post(client, "grant-hosts", id=key, hosts=[target], trusted_hosts=[target])
+        assert response.status_code == 200
+        trusted = await grant()
+        assert trusted[0] != restored[0] and trusted[1] == restored[1]
+        snapshot = await state(client)
+        assert next(k for k in snapshot["keys"] if k["id"] == key)["trusted_hosts"] == [target]
+        await post(client, "grant-hosts", id=key, hosts=[target], trusted_hosts=[])
+        assert (await grant())[0] != trusted[0]

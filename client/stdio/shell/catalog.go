@@ -372,11 +372,19 @@ func (s *service) prepare(ctx context.Context, c command, current func() bool, m
 	if e != nil {
 		return nil, e
 	}
-	// Stop before creating a job or passing arguments to the provider.
+	// No provider lock is held during the dialog. Revalidate before issuing
+	// even a background job ID, and again when the operation actually runs.
+	generation := s.generation.Load()
 	if mode == "ask" {
-		return nil, errors.New("user confirmation required but unavailable. Tool was not run")
-	}
-	if mode != "allow" {
+		prompt := Approval{Target: c.target, Background: c.background, revision: cat.revision, generation: generation}
+		if err := confirm(ctx, prompt); err != nil {
+			return nil, err
+		}
+		fresh, err := s.snapshot(ctx)
+		if err != nil || fresh.revision != cat.revision || s.generation.Load() != generation || !current() || ctx.Err() != nil {
+			return nil, changed
+		}
+	} else if mode != "allow" {
 		return nil, unavailable
 	}
 	return func(ctx context.Context) (*result, error) {
@@ -384,7 +392,7 @@ func (s *service) prepare(ctx context.Context, c command, current func() bool, m
 		if e != nil {
 			return nil, e
 		}
-		if fresh.revision != cat.revision || !current() || ctx.Err() != nil {
+		if fresh.revision != cat.revision || mode == "ask" && s.generation.Load() != generation || !current() || ctx.Err() != nil {
 			return nil, changed
 		}
 		if s.policy != nil {

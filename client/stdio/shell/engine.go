@@ -350,6 +350,7 @@ func (e *Engine) Execute(ctx context.Context, who, line string) *result {
 }
 
 func (e *Engine) Stdio(ctx context.Context) error {
+	pending := &localApprovals{items: make(map[string]localApproval)}
 	server := mcp.NewServer(&mcp.Implementation{Name: "minsh", Version: version.Current()}, &mcp.ServerOptions{Instructions: Instructions})
 	server.AddTool(&mcp.Tool{Name: "minsh", Description: topics["intro"], InputSchema: object{"type": "object", "properties": object{"command": object{"type": "string", "maxLength": 65536}}, "required": []string{"command"}, "additionalProperties": false}},
 		func(ctx context.Context, req *mcp.CallToolRequest) (*result, error) {
@@ -358,8 +359,7 @@ func (e *Engine) Stdio(ctx context.Context) error {
 			if err != nil || !ok || len(args) != 1 {
 				return failure(syntax), nil
 			}
-			line, asJSON := outputMode(line)
-			return publicResult(e.Execute(ctx, "local", line), asJSON), nil
+			return pending.call(ctx, e, req, line), nil
 		})
 	return server.Run(ctx, localTransport())
 }

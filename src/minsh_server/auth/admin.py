@@ -144,7 +144,7 @@ def mount_admin(
             )
             grants = await rows(
                 db,
-                """SELECT key_id, connector_id, rules FROM minsh_host_grants
+                """SELECT key_id, connector_id, rules, trust_forms FROM minsh_host_grants
                 JOIN minsh_auth_keys USING(key_id) WHERE principal_id=? AND revoked_at IS NULL""",
                 (principal,),
             )
@@ -173,6 +173,7 @@ def mount_admin(
                 info["inventory"] = channel.inventory if channel else None
                 info["scoped"] = bool(channel and channel.permissions)
                 info["tool_modes"] = bool(channel and channel.permissions == 2)
+                info["elicitation"] = bool(channel and channel.elicitation)
                 info["services"] = [dict(s) for s in services if s["connector_id"] == host["id"]]
                 return info
 
@@ -196,6 +197,10 @@ def mount_admin(
                     "keys": [
                         dict(
                             k,
+                            trusted_hosts=[
+                                g["connector_id"] for g in grants
+                                if g["key_id"] == k["id"] and g["trust_forms"] == 1
+                            ],
                             rules={
                                 g["connector_id"]: json.loads(g["rules"])
                                 for g in grants
@@ -285,6 +290,11 @@ def mount_admin(
                 ):
                     raise HTTPException(400, "Invalid full access selection.")
                 limits.update(dict.fromkeys(full))
+                trusted = data.get("trusted_hosts", [])
+                if (not isinstance(trusted, list)
+                        or not all(isinstance(h, str) for h in trusted)
+                        or not set(trusted) <= set(selected)):
+                    raise HTTPException(400, "Invalid confirmation settings.")
                 if action == "create-key":
                     key, raw = await keys.create_in(db, principal, label(data))
                     target = key.key_id
@@ -306,7 +316,7 @@ def mount_admin(
                     raise HTTPException(400, "Unknown or revoked host.")
                 existing = await rows(
                     db,
-                    "SELECT connector_id,rules FROM minsh_host_grants WHERE key_id=?",
+                    "SELECT connector_id,rules,trust_forms FROM minsh_host_grants WHERE key_id=?",
                     (target,),
                 )
                 previous = {r["connector_id"] for r in existing}
@@ -316,12 +326,19 @@ def mount_admin(
                     raise HTTPException(400, "Refresh and choose permissions for every new host.")
                 for row in existing:
                     host = row["connector_id"]
-                    if host in limits and limits[host] != row["rules"]:
-                        events.append(("grant-full-access" if limits[host] is None else "change-rules", host))
+                    if host not in selected:
+                        continue
+                    rules = limits.get(host, row["rules"])
+                    trust = host in trusted if "trusted_hosts" in data else row["trust_forms"]
+                    if rules != row["rules"]:
+                        events.append(("grant-full-access" if rules is None else "change-rules", host))
+                    if trust != row["trust_forms"]:
+                        events.append(("trust-forms" if trust else "disable-forms", host))
+                    if rules != row["rules"] or trust != row["trust_forms"]:
                         await db.execute(
-                            """UPDATE minsh_host_grants SET rules=?,grant_id=hex(randomblob(16))
+                            """UPDATE minsh_host_grants SET rules=?,trust_forms=?,grant_id=hex(randomblob(16))
                                WHERE key_id=? AND connector_id=?""",
-                            (limits[host], target, host),
+                            (rules, trust, target, host),
                         )
                 for host in previous - set(selected):
                     events.append(("remove-access", host))
@@ -331,10 +348,12 @@ def mount_admin(
                     )
                 for host in set(selected) - previous:
                     events.append(("grant-rules" if limits.get(host) is not None else "grant-host", host))
+                    if host in trusted:
+                        events.append(("trust-forms", host))
                     await db.execute(
-                        """INSERT INTO minsh_host_grants(key_id,connector_id,grant_id,rules)
-                        VALUES(?,?,hex(randomblob(16)),?)""",
-                        (target, host, limits.get(host)),
+                        """INSERT INTO minsh_host_grants(key_id,connector_id,grant_id,rules,trust_forms)
+                        VALUES(?,?,hex(randomblob(16)),?,?)""",
+                        (target, host, limits.get(host), host in trusted),
                     )
             elif action == "revoke-key":
                 if not await keys.revoke_in(db, principal, target):

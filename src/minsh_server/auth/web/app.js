@@ -282,12 +282,11 @@ function toolEditor(row, path, local, saved) {
     const modes = [local, select.value];
     const result = !local ? null : modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow";
     effective.textContent = "Effective " + modeLabel(result);
-    if (result === "ask") effective.textContent += " · Blocked until confirmation is supported";
   }
   select.addEventListener("change", update);
   update();
   row.append(element("small", "Local " + modeLabel(local)), label, effective,
-    hint("Tool permissions", "The stricter rule wins. Deny hides the tool. Ask keeps help available but blocks calls in this build. Allow permits calls only if the host allows them too."));
+    hint("Tool permissions", "The stricter rule wins. Deny hides the tool. Ask requires confirmation for each call. Allow permits calls only if the host allows them too."));
   return () => select.value === "allow" ? "x" : select.value === "ask" ? "ask" : null;
 }
 
@@ -401,26 +400,35 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
     mode("Custom access", !wasFull, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
     const editor = element("div", "");
     const note = element("small", "");
+    const forms = element("div", "", "form-trust");
+    const warning = element("small", "");
+    const trust = check(forms, "Trust this app to confirm Ask calls", key.trusted_hosts?.includes(host.id) || false);
+    trust.parentElement.append(hint("Trust this app", "The app using this key must show a confirmation form to a person. An app can answer automatically. Enable only for a trusted integration, and never share its key."));
     let read;
     const sync = () => {
       body.hidden = !box.checked;
       editor.hidden = full.checked;
       note.textContent = full.checked
         ? "Saving replaces custom rules for this key. Local limits still apply to current and future resources."
-        : "New tools default to Deny. Ask blocks calls until chat confirmation is supported. Changes apply when you save.";
+        : "New tools default to Deny. Changes apply when you save.";
+      warning.textContent = !trust.checked ? "Ask calls are blocked for this key on this host."
+        : !host.elicitation ? "Ask requires a connected host with confirmation support."
+        : "Ask requires a one-time confirmation in the chat. The app must support MCP forms.";
       if (box.checked && !editor.hidden && !read) {
         read = resourceEditor(editor, host, key.rules?.[host.id] || {});
       }
     };
     box.addEventListener("change", sync);
+    trust.addEventListener("change", sync);
     modes.addEventListener("change", sync);
     sync();
-    body.append(modes, note, editor);
+    body.append(modes, note, forms, warning, editor);
     group.append(body);
     panel.append(group);
     editors.push(access => {
       if (!box.checked) return;
       access.hosts.push(host.id);
+      if (trust.checked) access.trusted_hosts.push(host.id);
       if (full.checked) {
         // Preserve unchanged grants without overriding newer restrictions from another tab.
         if (!wasFull) access.full_access.push(host.id);
@@ -431,7 +439,7 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
   }
   if (!editors.length) panel.append("Authorize a host to grant access.");
   return () => {
-    const access = {hosts: [], rules: Object.create(null), full_access: []};
+    const access = {hosts: [], rules: Object.create(null), full_access: [], trusted_hosts: []};
     for (const edit of editors) edit(access);
     return access;
   };

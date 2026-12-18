@@ -159,6 +159,7 @@ client/stdio/internal/server/telemetry.go
 client/stdio/internal/server/temporary_test.go
 client/stdio/internal/telemetry/telemetry.go
 client/stdio/main.go
+client/stdio/shell/approval.go
 client/stdio/shell/catalog.go
 client/stdio/shell/engine.go
 client/stdio/shell/examples.go
@@ -238,6 +239,7 @@ src/minsh_server/auth/web/style.css
 src/minsh_server/config.py
 src/minsh_server/database.py
 src/minsh_server/device_crypto.py
+src/minsh_server/elicitation.py
 src/minsh_server/enrollment.py
 src/minsh_server/lifecycle.py
 src/minsh_server/limits.py

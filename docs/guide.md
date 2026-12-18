@@ -442,8 +442,8 @@ tool_modes = { list_mail = "allow", send_mail = "ask", delete_mail = "deny" }
 ```
 
 **Allow** permits a call after argument validation. **Ask** keeps the tool
-and its help visible, but blocks execution in this build because interactive
-confirmation is not available yet. **Deny** hides the tool from the agent.
+and its help visible and requires one explicit confirmation per invocation.
+**Deny** hides the tool from the agent.
 The host applies these limits to local stdio, remote calls, pipelines and
 `nohup`. A blocked call creates no background job.
 
@@ -591,6 +591,30 @@ using `Authorization: Bearer <key>`. An integration requiring OAuth
 cannot connect directly. **Revoke key** disables the key everywhere.
 Revoking a host closes its tunnel and requires new enrollment. Use
 **Delete** on a revoked host to remove its entry from the list.
+
+### Confirm an Ask call in the chat
+
+Use a separate key for each chat app. Under **API keys**, expand the key,
+select the host, enable **Trust this app to confirm Ask calls** and save.
+The switch starts off, including for existing keys with Full access.
+Enable it only for a client you trust to show the form to a person.
+The app sends the decision and could answer automatically. Local stdio
+uses the application that started the client as its trusted interface.
+
+The form identifies the virtual tool path and whether the operation runs
+in the background. Review the arguments in the original call before you
+select **Allow this call once**. The form omits argument values. Decline
+if you cannot verify the intended change. A text reply in chat cannot
+approve a call. A missing form, unchecked box, cancellation, timeout or
+changed grant blocks execution. A background job gets its ID only after
+approval. Approval of a tool with multiple capabilities covers that
+specific call, including any external effects.
+
+MINSH supports form elicitation over [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)
+and the [MCP 2026-07-28 retry flow](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr).
+The remote dialog lasts at most 55 seconds. Both HTTP requests must reach
+the same MINSH process. Update the server and host client before enabling
+confirmation. Chat apps without form support can still run Allow tools.
 
 ### Images in Open WebUI
 

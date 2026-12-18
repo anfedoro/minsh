@@ -28,6 +28,7 @@ from minsh_server.auth.owner import OwnerError, OwnerStore
 from minsh_server.config import Settings, load_environment
 from minsh_server.database import database_lock, restore
 from minsh_server.device_crypto import decode_bytes, key_id_for_public_key
+from minsh_server.elicitation import ChatTransport
 from minsh_server.enrollment import AuthorizationWaiter
 from minsh_server.lifecycle import DaemonError, get_paths, start_detached, stop
 from minsh_server.limits import EnrollmentRateLimiter, RequestSizeLimit
@@ -136,7 +137,8 @@ def create_app(
     active_websockets: dict[str, _ActiveTunnelConnection] = {}
     router = Router(minsh_keys, settings, active_websockets)
     mcp_server = create_gateway(settings, router)
-    mcp_app = mcp_server.streamable_http_app()
+    interactive = create_gateway(settings, router, interactive=True)
+    mcp_app = ChatTransport(mcp_server, interactive, router)
     runtime_lock = asyncio.Lock()
     enrollment_limiter = EnrollmentRateLimiter(
         window_seconds=settings.enrollment_rate_window_seconds,
@@ -247,8 +249,11 @@ def create_app(
             },
         )
         try:
-            async with mcp_server.session_manager.run():
-                yield
+            async with mcp_server.session_manager.run(), interactive.session_manager.run():
+                try:
+                    yield
+                finally:
+                    await mcp_app.close()
         finally:
             cleanup_task.cancel()
             watcher.cancel()
@@ -611,6 +616,7 @@ def create_app(
                 websocket, tunnel, metadata, version,
                 inventory=hello.get("inventory"),
                 permissions=permissions,
+                elicitation=permissions == 2 and hello.get("elicitation") is True,
             )
         except WebSocketDisconnect:
             return
@@ -646,6 +652,8 @@ def create_app(
             "Authorization",
             "Content-Type",
             "MCP-Protocol-Version",
+            "Mcp-Method",
+            "Mcp-Name",
             "MCP-Session-Id",
         ],
         expose_headers=["MCP-Session-Id"],

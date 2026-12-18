@@ -1,11 +1,15 @@
 package shell
 
 import (
+	"context"
 	"minsh/client/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func setToolModes(t *testing.T, path, modes string) {
@@ -89,6 +93,97 @@ func TestToolPermissionMatrix(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAskRechecksBeforeBackgroundLaunch(t *testing.T) {
+	for _, change := range []string{"policy", "catalog", "canceled"} {
+		t.Run(change, func(t *testing.T) {
+			p, _, counter := fixture(t)
+			setToolModes(t, p.ConfigPath, `{search="ask"}`)
+			e, err := Open(p, "scope")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			count := 0
+			ctx = WithConfirmation(ctx, func(_ context.Context, a Approval) bool {
+				count++
+				if !a.Background {
+					t.Fatal("not a background prompt")
+				}
+				switch change {
+				case "policy":
+					err = os.WriteFile(p.ConfigPath, nil, 0600)
+				case "catalog":
+					err = os.WriteFile(counter+".updated", nil, 0600)
+				case "canceled":
+					cancel()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return true
+			})
+			r := e.ExecuteScoped(ctx, "one", "nohup /demo.host/sample.mcp/bin/search --query test", map[string]string{"sample.mcp/bin/search": "ask"})
+			if count != 1 || !r.IsError || r.StructuredContent != nil {
+				t.Fatal(count, show(r))
+			}
+			if _, err := os.Stat(counter); !os.IsNotExist(err) {
+				t.Fatal("unexpected invocation")
+			}
+		})
+	}
+}
+
+func TestLocalApprovalBoundToCommand(t *testing.T) {
+	p, _, counter := fixture(t)
+	setToolModes(t, p.ConfigPath, `{search="ask"}`)
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	pending := &localApprovals{items: make(map[string]localApproval)}
+	const line = "/demo.host/sample.mcp/bin/search --query private"
+	request := func(token, command string) *result {
+		params := &mcp.CallToolParamsRaw{Meta: mcp.Meta{
+			mcp.MetaKeyProtocolVersion:    "2026-07-28",
+			mcp.MetaKeyClientCapabilities: object{"elicitation": object{"form": object{}}},
+		}}
+		if token != "" {
+			params.RequestState = token
+			params.InputResponses = mcp.InputResponseMap{"approval": &mcp.ElicitResult{Action: "accept", Content: object{"confirmed": true}}}
+		}
+		return pending.call(t.Context(), e, &mcp.CallToolRequest{Params: params}, command)
+	}
+	for _, scenario := range []string{"expired", "different", "accepted"} {
+		prompt := request("", line)
+		token := prompt.RequestState
+		if token == "" || len(prompt.InputRequests) != 1 || strings.Contains(show(prompt), "private") {
+			t.Fatal("missing or unsafe prompt")
+		}
+		command := line
+		switch scenario {
+		case "expired":
+			a := pending.items[token]
+			a.expires = time.Now().Add(-time.Second)
+			pending.items[token] = a
+		case "different":
+			command += "2"
+		}
+		if r := request(token, command); r.IsError != (scenario != "accepted") {
+			t.Fatal(scenario, show(r))
+		}
+		if !request(token, line).IsError {
+			t.Fatal("replayed approval")
+		}
+	}
+	data, err := os.ReadFile(counter)
+	if err != nil || strings.Count(string(data), "\n") != 1 {
+		t.Fatal(err, string(data))
 	}
 }
 

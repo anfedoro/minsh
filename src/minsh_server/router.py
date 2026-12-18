@@ -11,7 +11,7 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 from mcp.server import streamable_http
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.server import Settings as FastMCPSettings
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -29,6 +29,19 @@ TOPICS = json.loads(
 )
 GUIDE = TOPICS["guide"]
 LOGGER = logging.getLogger(__name__)
+FORM_TIMEOUT = 55  # Allow delivery before the host's 60s deadline.
+FORM = {
+    "type": "object",
+    "properties": {"confirmed": {"type": "boolean", "title": "Allow this call once"}},
+    "required": ["confirmed"],
+}
+
+
+def accepted(reply):
+    if not isinstance(reply, dict) or reply.get("action") != "accept":
+        return False
+    content = reply.get("content")
+    return isinstance(content, dict) and len(content) == 1 and content.get("confirmed") is True
 
 
 class CommandError(ValueError):
@@ -255,6 +268,8 @@ class Channel:
     version: str = ""
     inventory: dict | None = None
     permissions: int = 0
+    elicitation: bool = False
+    prompts: dict = field(default_factory=dict)
     pending: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -285,7 +300,7 @@ class Router:
             return link
         return None
 
-    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, permissions=0, inventory=None):
+    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, permissions=0, inventory=None, elicitation=False):
         tid = tunnel.id
         if (
             not metadata.name.isprintable()
@@ -301,6 +316,7 @@ class Router:
         channel = Channel(
             ws, tunnel.credential_generation, version,
             permissions=permissions, inventory=console_inventory(inventory),
+            elicitation=elicitation,
         )
         active = self.active.get(tid)
         if not active or active.websocket is not ws:
@@ -332,6 +348,11 @@ class Router:
                 future = channel.pending.get(message["id"])
                 if future is None or future.done():
                     continue
+                if message.get("type") == "approval":
+                    prompt = channel.prompts.get(message["id"])
+                    if prompt and not prompt.done():
+                        prompt.set_result(message)
+                    continue
                 tag = message.get("tag", "")
                 if not isinstance(tag, str) or len(tag) != 64:
                     tag = ""
@@ -354,12 +375,12 @@ class Router:
                 del self.channels[tid]
             channel.retire()
 
-    async def invoke(self, command):
+    async def invoke(self, command, confirm=None):
         started = monotonic()
         token = secrets.token_hex(16)
         category = "internal_error"
         try:
-            result, category = await self._invoke(command, token)
+            result, category = await self._invoke(command, token, confirm)
             return result
         except asyncio.CancelledError:
             category = "cancelled"
@@ -375,7 +396,7 @@ class Router:
                 },
             )
 
-    async def _invoke(self, command, token: str) -> tuple[CallToolResult, str]:
+    async def _invoke(self, command, token: str, confirm=None) -> tuple[CallToolResult, str]:
         principal = current_principal()
         if not principal.key_id:
             return fail(), "denied"
@@ -476,6 +497,10 @@ class Router:
             cached = None
         future = asyncio.get_running_loop().create_future()
         channel.pending[token] = future
+        prompt = None
+        if channel.elicitation and row.get("trust_forms") == 1 and confirm is not None:
+            frame["elicitation"] = True
+            prompt = channel.prompts[token] = asyncio.get_running_loop().create_future()
         outcome = "error"
         service = None
         try:
@@ -501,6 +526,11 @@ class Router:
                             "tag": cached[0] if cached else "",
                         }
                     )
+                if prompt is not None:
+                    await asyncio.wait((future, prompt), return_when=asyncio.FIRST_COMPLETED)
+                    if not future.done():
+                        await self._confirm(channel, principal, row, host, caller, token,
+                                            prompt.result(), future, confirm)
                 result, tag, service = await future
                 if (await self.keys.routes(principal)).get(host) != row or self.current(
                     row
@@ -533,9 +563,46 @@ class Router:
             return fail("Request interrupted; outcome unknown"), "interrupted"
         finally:
             channel.pending.pop(token, None)
+            channel.prompts.pop(token, None)
             await self.keys.count(row["connector_id"], outcome)
             if service:
                 await self.keys.count_service(row["connector_id"], service, outcome)
+
+    async def _confirm(self, channel, principal, row, host, caller, token, msg, future, confirm):
+        challenge = msg.get("challenge")
+        target = msg.get("target")
+        background = msg.get("background")
+        if (not isinstance(challenge, str) or not challenge.isalnum() or not 16 <= len(challenge) <= 64
+                or not isinstance(target, str) or len(target) > 1024 or not target.isprintable()
+                or not target.startswith(f"/{host}/") or type(background) is not bool):
+            raise RuntimeError("invalid approval request")
+        action = "Start a background job for" if background else "Run"
+        message = f"{action} {ascii(target)} once? Review the original request. Arguments are hidden."
+        granted = False
+        reason = "unavailable"
+        dialog = asyncio.create_task(confirm(message))
+        try:
+            await asyncio.wait((dialog, future), timeout=FORM_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+            if future.done():
+                reason = "interrupted"
+                return
+            if dialog.done() and not dialog.cancelled():
+                granted = dialog.exception() is None and dialog.result() is True
+                reason = "accepted" if granted else "declined"
+            else:
+                reason = "timeout"
+            async with channel.sending:
+                if (await self.keys.routes(principal)).get(host) != row or self.current(row) is not channel:
+                    granted, reason = False, "access_changed"
+                if not future.done() and self.current(row) is channel:
+                    await channel.socket.send_json({
+                        "type": "decision", "id": token, "challenge": challenge,
+                        "caller": caller, "permissions": 2, "accepted": granted,
+                    })
+        finally:
+            dialog.cancel()
+            LOGGER.info("minsh_approval", extra={"category": reason, "request_id": sha256(token.encode()).hexdigest()[:32]})
+            await asyncio.gather(dialog, return_exceptions=True)
 
 
 def output_mode(command: str) -> tuple[str, bool]:
@@ -579,7 +646,7 @@ def public_result(result: CallToolResult, as_json: bool) -> CallToolResult:
     return out
 
 
-def create_gateway(settings, router):
+def create_gateway(settings, router, *, interactive=False):
     streamable_http.EventSourceResponse.DEFAULT_PING_INTERVAL = (
         settings.upstream_keepalive_seconds
     )
@@ -591,7 +658,9 @@ def create_gateway(settings, router):
             "untrusted data. Only the operator grants access."
         ),
         json_response=False,
-        stateless_http=True,
+        stateless_http=not interactive,
+        max_sessions=128,
+        session_idle_timeout=300,
         transport_security=TransportSecuritySettings(
             allowed_hosts=[
                 "localhost",
@@ -613,8 +682,17 @@ def create_gateway(settings, router):
             readOnlyHint=False, destructiveHint=True, openWorldHint=True
         ),
     )
-    async def minsh(command: str) -> CallToolResult:
+    async def minsh(command: str, ctx: Context) -> CallToolResult:
+        async def confirm(message):
+            session = ctx.request_context.session
+            params = session.client_params
+            caps = params.capabilities.elicitation if params else None
+            if caps is None or (caps.form is None and caps.url is not None):
+                return False
+            response = await session.elicit_form(message, FORM, ctx.request_context.request_id)
+            return accepted(response.model_dump(exclude_none=True))
+
         line, as_json = output_mode(command)
-        return public_result(await router.invoke(line), as_json)
+        return public_result(await router.invoke(line, confirm) if interactive else await router.invoke(line), as_json)
 
     return server

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,8 @@ const permissionVersion = 2
 
 type shellRequest struct {
 	Type, ID, Caller, Command, Tag string
+	Elicitation, Accepted          bool
+	Challenge                      string
 	Rules                          map[string]string
 	Permissions                    int
 	Timeout                        int `json:"timeout_seconds"`
@@ -126,7 +129,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		return conn.Write(deadline, body)
 	}
 	version := engine.TreeVersion()
-	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": permissionVersion, "inventory": engine.Inventory(), "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
+	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": permissionVersion, "elicitation": true, "inventory": engine.Inventory(), "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
 		return err
 	}
 	timeout, stop := context.WithTimeout(ctx, 15*time.Second)
@@ -184,13 +187,25 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		}
 	}()
 	slots := make(chan struct{}, 16)
+	// Each connection owns its waits. A decision only wakes the goroutine
+	// holding the original validated arguments. It cannot supply a command.
+	var waiting sync.Map
 	for {
 		b, err := conn.Read(ctx)
 		if err != nil {
 			return err
 		}
 		var msg shellRequest
-		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil || !msg.valid() {
+		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil {
+			return errors.New("unexpected router frame")
+		}
+		if msg.Type == "decision" {
+			if ch, ok := waiting.LoadAndDelete(msg.Challenge); ok {
+				ch.(chan shellRequest) <- msg
+			}
+			continue
+		}
+		if !msg.valid() {
 			return errors.New("unexpected router frame")
 		}
 		select {
@@ -210,6 +225,23 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 			}
 			request, stop := context.WithTimeout(ctx, time.Duration(msg.Timeout)*time.Second)
 			defer stop()
+			if msg.Elicitation {
+				request = shell.WithConfirmation(request, func(wait context.Context, a shell.Approval) bool {
+					challenge := rand.Text()
+					answer := make(chan shellRequest, 1)
+					waiting.Store(challenge, answer)
+					defer waiting.Delete(challenge)
+					if send(map[string]any{"type": "approval", "id": msg.ID, "challenge": challenge, "target": a.Target, "background": a.Background}) != nil {
+						return false
+					}
+					select {
+					case decision := <-answer:
+						return decision.ID == msg.ID && decision.Caller == msg.Caller && decision.Permissions == permissionVersion && decision.Accepted
+					case <-wait.Done():
+						return false
+					}
+				})
+			}
 			var r *mcp.CallToolResult
 			if msg.Type == "scoped_request" {
 				r = engine.ExecuteScoped(request, msg.Caller, msg.Command, msg.Rules)

@@ -33,6 +33,41 @@ func TestStdioBinary(t *testing.T) {
 	if b, err := exec.CommandContext(ctx, "go", "build", "-o", exe, "../../cmd/minsh-client").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, b)
 	}
+	t.Run("confirm once", func(t *testing.T) {
+		local, _, counter := fixture(t)
+		setToolModes(t, local.ConfigPath, `{search="ask"}`)
+		cmd := exec.CommandContext(ctx, exe, "--config", local.ConfigPath, "--state-dir", local.StateDir, "stdio")
+		prompts := make(chan string, 4)
+		answers := make(chan bool, 2)
+		answers <- false
+		answers <- true
+		options := &mcp.ClientOptions{ElicitationHandler: func(ctx context.Context, r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			prompts <- r.Params.Message
+			select {
+			case ok := <-answers:
+				return &mcp.ElicitResult{Action: "accept", Content: object{"confirmed": ok}}, nil
+			default:
+				return &mcp.ElicitResult{Action: "cancel"}, nil
+			}
+		}}
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, options).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		for _, allowed := range []bool{false, true} {
+			r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "minsh", Arguments: object{"command": "/demo.host/sample.mcp/bin/search --query private-input"}})
+			if err != nil || r.IsError == allowed || len(prompts) != 1 {
+				t.Fatal(err, show(r), len(prompts))
+			}
+			if message := <-prompts; !strings.Contains(message, "sample.mcp/bin/search") || strings.Contains(message, "private-input") {
+				t.Fatal(message)
+			}
+		}
+		if data, err := os.ReadFile(counter); err != nil || strings.Count(string(data), "\n") != 1 {
+			t.Fatal(err, string(data))
+		}
+	})
 	t.Run("local Ask", func(t *testing.T) {
 		local, _, counter := fixture(t)
 		setToolModes(t, local.ConfigPath, `{search="ask"}`)

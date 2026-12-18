@@ -271,6 +271,46 @@ async def test_restricted_grants_never_fall_back_to_old_client(monkeypatch):
     assert socket.sent.empty()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["timeout", "disconnect", "revoked"])
+async def test_pending_form_cannot_outlive_grant_or_connection(monkeypatch, event):
+    keys, socket = Grants(), Socket()
+    principal = SimpleNamespace(key_id="one")
+    gateway = router.Router(keys, Settings(), {"link": SimpleNamespace(websocket=socket)})
+    channel = router.Channel(socket, 1, permissions=2, elicitation=True)
+    gateway.channels["link"] = channel
+    done = asyncio.get_running_loop().create_future()
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def dialog(message):
+        started.set()
+        try:
+            if event == "revoked":
+                keys.active = False
+                return True
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    if event == "timeout":
+        monkeypatch.setattr(router, "FORM_TIMEOUT", 0.02)
+    msg = {"challenge": "a" * 24, "target": "/dev.host/mail.mcp/bin/send", "background": True}
+    task = asyncio.create_task(gateway._confirm(
+        channel, principal, (await keys.routes(principal))["dev.host"], "dev.host",
+        "caller", "token", msg, done, dialog,
+    ))
+    async with asyncio.timeout(2):
+        await started.wait()
+        if event == "disconnect":
+            done.set_result(None)
+        await task
+        assert stopped.is_set()
+        if event != "disconnect":
+            assert (await socket.receive())["accepted"] is False
+        assert socket.sent.empty()
+
+
 def test_inventory_is_bounded_and_display_only():
     data = {"os": "darwin", "arch": "arm64", "resources": [
         {"path": "docs", "kind": "filesystem", "mode": "lr", "command": "private"},
