@@ -139,6 +139,12 @@ class ChatTransport:
                             headers={"Cache-Control": "no-store"})
 
     async def call(self, params, rid, supports):
+        """Bridge two HTTP requests to a single in-flight host invocation.
+
+        The first request returns either a result or an opaque continuation.
+        The second can only resolve the waiting decision. The host deadline
+        bounds the wait even if the application never sends a response.
+        """
         principal = current_principal()
         owner = (principal.id, principal.key_id)
         command = params["arguments"]["command"]

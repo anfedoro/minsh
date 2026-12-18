@@ -98,6 +98,9 @@ func (p *localApprovals) issue(a localApproval) *result {
 	return &result{InputRequests: mcp.InputRequestMap{"approval": form(a.prompt)}, RequestState: token}
 }
 
+// A local stdio retry runs validation again. The command digest binds the
+// arguments, while the prompt binds the tool and catalog generation. Neither
+// check alone can establish that this is the operation the user reviewed.
 func (p *localApprovals) call(ctx context.Context, e *Engine, req *mcp.CallToolRequest, command string) *result {
 	line, asJSON := outputMode(command)
 	caps := req.ClientCapabilities()

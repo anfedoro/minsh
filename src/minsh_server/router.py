@@ -569,6 +569,12 @@ class Router:
                 await self.keys.count_service(row["connector_id"], service, outcome)
 
     async def _confirm(self, channel, principal, row, host, caller, token, msg, future, confirm):
+        """Relay one decision to the host that still owns the validated call.
+
+        Keep the socket free while the app asks the user. An owner can revoke
+        access or replace the host during that wait, so compare the original
+        grant and channel again under the send lock before returning a decision.
+        """
         challenge = msg.get("challenge")
         target = msg.get("target")
         background = msg.get("background")
