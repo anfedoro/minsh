@@ -160,10 +160,14 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 		}
 		v := e.volumes[c.parts[1]]
 		// A filesystem path never becomes callable, even under a directory named *.mcp/bin.
-		if v == nil || v.Type != "mcp" || v.svc == nil || !v.tool(c.parts[3]) {
+		if v == nil || v.Type != "mcp" || v.svc == nil {
 			return nil, unavailable
 		}
-		return v.svc.prepare(ctx, c, e.current)
+		mode := v.toolMode(c.parts[3])
+		if mode == "deny" {
+			return nil, unavailable
+		}
+		return v.svc.prepare(ctx, c, e.current, mode)
 	}
 	o, err := settings(c)
 	if err != nil {

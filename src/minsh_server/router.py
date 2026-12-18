@@ -239,6 +239,8 @@ def console_inventory(data):
         if kind == "rule" and (not rel or resources.get(parent, {}).get("kind") != "filesystem"):
             return None
         row = resources[path] = {"path": path, "kind": kind, "mode": mode}
+        if kind == "tool" and item.get("local_mode") in ("allow", "ask", "deny"):
+            row["local_mode"] = item["local_mode"]
         if kind == "tool" and isinstance(item.get("available"), bool):
             row["available"] = item["available"]
         if isinstance(item.get("description"), str):
@@ -252,7 +254,7 @@ class Channel:
     generation: int
     version: str = ""
     inventory: dict | None = None
-    scoped: bool = False
+    permissions: int = 0
     pending: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -283,7 +285,7 @@ class Router:
             return link
         return None
 
-    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, scoped=False, inventory=None):
+    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, permissions=0, inventory=None):
         tid = tunnel.id
         if (
             not metadata.name.isprintable()
@@ -296,7 +298,10 @@ class Router:
         if not isinstance(version, str) or len(version) > 64:
             await ws.close(code=4400)
             return
-        channel = Channel(ws, tunnel.credential_generation, version, scoped=scoped, inventory=console_inventory(inventory))
+        channel = Channel(
+            ws, tunnel.credential_generation, version,
+            permissions=permissions, inventory=console_inventory(inventory),
+        )
         active = self.active.get(tid)
         if not active or active.websocket is not ws:
             return
@@ -306,7 +311,10 @@ class Router:
             previous.retire()
         try:
             async with channel.sending:
-                await ws.send_json({"type": "ready", "host": alias})
+                ready = {"type": "ready", "host": alias}
+                if permissions == 2:
+                    ready["permissions"] = permissions
+                await ws.send_json(ready)
             while self.channels.get(tid) is channel:
                 message = await ws.receive_json()
                 if not isinstance(message, dict):
@@ -439,17 +447,25 @@ class Router:
         ):
             await self.keys.count(row["connector_id"], "error")
             return fail("Host busy"), "busy"
+        # Only an explicit SQL NULL is Full access. Missing policy data must
+        # never promote a restricted request to a host-wide grant.
+        if "rules" not in row or not row.get("grant_id"):
+            return fail(), "denied"
         frame = {"type": "request"}
-        if row.get("rules") is not None:
-            if not channel.scoped:
+        if row["rules"] is not None:
+            if channel.permissions not in (1, 2):
                 return fail("Host upgrade required for restricted access"), "denied"
             try:
                 rules = json.loads(row["rules"])
             except (TypeError, ValueError, RecursionError):
                 return fail(), "denied"
-            if not isinstance(rules, dict):
+            if not isinstance(rules, dict) or not all(isinstance(m, str) for m in rules.values()):
                 return fail(), "denied"
+            if "ask" in rules.values() and channel.permissions != 2:
+                return fail("Host upgrade required for Ask permissions"), "denied"
             frame = {"type": "scoped_request", "rules": rules}
+        if channel.permissions == 2:
+            frame["permissions"] = channel.permissions
         # Conditional responses are bound to one credential and live socket.
         # Retain hashes of requests only, never raw arguments.
         caller = sha256(f"{principal.key_id}:{row['grant_id']}".encode()).hexdigest()

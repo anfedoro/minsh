@@ -32,6 +32,7 @@ async def test_v3_correlation_and_logging(monkeypatch, caplog):
                 "connector_id": str(i),
                 "tunnel_id": str(i),
                 "grant_id": "grant",
+                "rules": None,
                 "credential_generation": 1,
             }
             for i in range(2)

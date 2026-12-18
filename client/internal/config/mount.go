@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -52,7 +53,7 @@ func ValidateMounts(mounts []model.Mount, private ...string) error {
 		names[name] = true
 		switch m.Type {
 		case "filesystem":
-			if len(m.Command)+len(m.AllowTools) > 0 || !filepath.IsAbs(m.Path) {
+			if len(m.Command)+len(m.AllowTools) > 0 || m.ToolModes != nil || !filepath.IsAbs(m.Path) {
 				return errors.New("filesystem mount requires an absolute directory")
 			}
 			root, e := filepath.EvalSymlinks(m.Path)
@@ -115,6 +116,14 @@ func ValidateMounts(mounts []model.Mount, private ...string) error {
 			for _, t := range m.AllowTools {
 				if t == "" || t == "*" || strings.IndexFunc(t, unicode.IsControl) >= 0 {
 					return errors.New("allow_tools must contain explicit names")
+				}
+			}
+			for tool, mode := range m.ToolModes {
+				if !slices.Contains(m.AllowTools, tool) {
+					return errors.New("tool_modes requires an exact name in allow_tools")
+				}
+				if mode != "allow" && mode != "ask" && mode != "deny" {
+					return errors.New("tool_modes values must be allow, ask or deny")
 				}
 			}
 		default:

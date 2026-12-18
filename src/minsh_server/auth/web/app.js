@@ -203,7 +203,8 @@ function resourceGroup(resource, children, groupName) {
       const row = element("div", "");
       let detail = child.mode || "No permissions";
       if (service) {
-        detail = child.available === undefined ? "Allowed · not checked" : child.available ? "Last seen" : "Missing from last listing";
+        const status = child.available === undefined ? "Not checked" : child.available ? "Last seen" : "Missing from last listing";
+        detail = "Local " + modeLabel(child.local_mode) + " · " + status;
       }
       row.append(element("code", child.path.slice(resource.path.length + 1)), element("small", detail));
       list.append(row);
@@ -258,21 +259,54 @@ const actionHelp = {
   r: "Read text files. Images and PDF documents have separate permissions.",
   s: "Find text inside files. Also select Read, and select List for folder searches.",
   i: "Open supported image files, including PNG and JPEG.",
-  p: "Read PDF text and metadata or render pages as images.",
-  x: "Call this MCP tool. A tool can change external data even when file access is read-only."
+  p: "Read PDF text and metadata or render pages as images."
 };
+
+function modeLabel(mode) {
+  return ({allow: "Allow", ask: "Ask", deny: "Deny"})[mode] || "Unknown";
+}
+
+function toolEditor(row, path, local, saved) {
+  const select = element("select", "");
+  select.setAttribute("aria-label", "Key permission for " + path);
+  for (const mode of ["deny", "ask", "allow"]) {
+    const option = element("option", modeLabel(mode));
+    option.value = mode;
+    select.append(option);
+  }
+  select.value = saved === "x" ? "allow" : saved === "ask" ? "ask" : "deny";
+  const label = element("label", "Key ");
+  label.append(select);
+  const effective = element("small", "");
+  function update() {
+    const modes = [local, select.value];
+    const result = !local ? null : modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow";
+    effective.textContent = "Effective " + modeLabel(result);
+    if (result === "ask") effective.textContent += " · Blocked until confirmation is supported";
+  }
+  select.addEventListener("change", update);
+  update();
+  row.append(element("small", "Local " + modeLabel(local)), label, effective,
+    hint("Tool permissions", "The stricter rule wins. Deny hides the tool. Ask keeps help available but blocks calls in this build. Allow permits calls only if the host allows them too."));
+  return () => select.value === "allow" ? "x" : select.value === "ask" ? "ask" : null;
+}
 
 function resourceEditor(parent, host, saved) {
   const grid = element("div", "", "resources");
   const items = host.inventory?.resources || [];
   const paths = new Map();
-  function add(path, mode, tool) {
+  function add(path, mode, tool, local) {
     if (paths.has(path)) return;
     const row = element("div", "", "rule");
     row.append(element("code", path));
-    const bits = [];
     const current = Object.hasOwn(saved, path) ? saved[path] : "";
-    for (const [bit, title] of Object.entries(tool ? {x: "Execute"} : fileActions)) {
+    if (tool) {
+      paths.set(path, toolEditor(row, path, host.tool_modes ? local : null, current));
+      grid.append(row);
+      return;
+    }
+    const bits = [];
+    for (const [bit, title] of Object.entries(fileActions)) {
       if (!mode.includes(bit) && !current.includes(bit)) continue;
       const option = element("span", "", "option");
       const input = check(option, title, current.includes(bit));
@@ -281,7 +315,7 @@ function resourceEditor(parent, host, saved) {
       bits.push([input, bit]);
     }
     if (!bits.length) row.append(element("small", "No active permissions"));
-    if (!tool && path.includes("/")) {
+    if (path.includes("/")) {
       const inherit = element("button", "Inherit parent", "quiet");
       inherit.type = "button";
       bind(inherit, () => {
@@ -290,16 +324,20 @@ function resourceEditor(parent, host, saved) {
       });
       row.append(inherit, hint("Inherit parent", "Remove this path’s override. After saving, the closest parent rule applies, which may restore access."));
     }
-    paths.set(path, bits);
+    paths.set(path, () => {
+      const value = bits.filter(([box]) => box.checked).map(([, bit]) => bit).join("");
+      return value || (path.includes("/") ? "" : null);
+    });
     grid.append(row);
   }
   for (const item of items) {
-    if (item.kind === "filesystem" || item.kind === "tool") add(item.path, item.mode, item.kind === "tool");
+    if (item.kind === "filesystem" || item.kind === "tool") add(item.path, item.mode, item.kind === "tool", item.local_mode);
   }
   for (const [path, mode] of Object.entries(saved)) {
-    if (!paths.has(path)) add(path, mode, mode === "x");
+    if (!paths.has(path)) add(path, mode, mode === "x" || mode === "ask");
   }
   if (!host.scoped) grid.append(element("small", "Restricted access requires a connected, compatible client."));
+  else if (!host.tool_modes) grid.append(element("small", "Update the host client before using Ask. An Ask rule blocks this key’s entire host assignment on older clients."));
   const mounts = items.filter(item => item.kind === "filesystem");
   if (mounts.length) {
     const field = element("input", "");
@@ -323,9 +361,9 @@ function resourceEditor(parent, host, saved) {
   parent.append(grid);
   return () => {
     const rules = Object.create(null);
-    for (const [path, bits] of paths) {
-      const mode = bits.filter(([box]) => box.checked).map(([, bit]) => bit).join("");
-      if (mode || path.includes("/") && !bits.some(([, bit]) => bit === "x")) rules[path] = mode;
+    for (const [path, read] of paths) {
+      const mode = read();
+      if (mode !== null) rules[path] = mode;
     }
     return rules;
   };
@@ -368,8 +406,8 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
       body.hidden = !box.checked;
       editor.hidden = full.checked;
       note.textContent = full.checked
-        ? "Includes all current and future resources allowed on this host."
-        : "Select permissions below. Changes apply when you save.";
+        ? "Saving replaces custom rules for this key. Local limits still apply to current and future resources."
+        : "New tools default to Deny. Ask blocks calls until chat confirmation is supported. Changes apply when you save.";
       if (box.checked && !editor.hidden && !read) {
         read = resourceEditor(editor, host, key.rules?.[host.id] || {});
       }
@@ -388,9 +426,7 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
         if (!wasFull) access.full_access.push(host.id);
         return;
       }
-      const rules = read();
-      if (!Object.values(rules).some(Boolean)) throw new Error("Choose permissions for " + name + " or uncheck this host.");
-      access.rules[host.id] = rules;
+      access.rules[host.id] = read();
     });
   }
   if (!editors.length) panel.append("Authorize a host to grant access.");

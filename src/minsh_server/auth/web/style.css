@@ -116,6 +116,9 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 .resources .rule, .extra { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; margin: .8rem 0 }
 .resources code { flex: 1 1 100%; overflow-wrap: anywhere }
 .resources label { padding: 0; font-weight: 400 }
+.resources select { font: inherit; color: inherit; background: white; border: 1px solid #abbebb; border-radius: 7px; padding: .3rem .5rem }
+.resources select:focus-visible { outline: 3px solid #52b79f; outline-offset: 2px }
+.resources .rule small { margin: 0 }
 .extra input { flex: 1 1 10rem; width: 0; padding: .4rem .6rem }
 #host-list li { align-items: flex-start }
 #host-list li > div { flex: 1 }

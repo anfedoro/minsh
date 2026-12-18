@@ -571,6 +571,9 @@ def create_app(
                 ):
                     raise ValueError
                 metadata = DeviceMetadata.model_validate(hello.get("device"))
+                permissions = hello.get("permissions", 0)
+                if type(permissions) is not int or permissions not in (0, 1, 2):
+                    raise ValueError
                 version = hello.get("version", "")
                 if (
                     not isinstance(version, str)
@@ -607,7 +610,7 @@ def create_app(
             await router.serve(
                 websocket, tunnel, metadata, version,
                 inventory=hello.get("inventory"),
-                scoped=type(hello.get("permissions")) is int and hello["permissions"] == 1,
+                permissions=permissions,
             )
         except WebSocketDisconnect:
             return

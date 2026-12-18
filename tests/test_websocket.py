@@ -56,6 +56,8 @@ def test_tunnel_requires_its_own_token(tmp_path):
         {"v": 2},
         {"v": 4},
         {"v": 3.0},
+        {"permissions": True},
+        {"permissions": 3},
         {"type": "catalog"},
         {"version": "x" * 65},
         {"device": {"name": "bad/path"}},
@@ -74,15 +76,17 @@ def test_bad_handshake_cannot_replace_active_host(tmp_path, invalid):
             )
 
         with connect() as healthy:
-            healthy.send_json(HELLO)
-            assert healthy.receive_json()["type"] == "ready"
+            healthy.send_json(HELLO | {"permissions": 1})
+            ready = healthy.receive_json()
+            assert ready["type"] == "ready" and "permissions" not in ready
             with connect() as invalid_peer:
                 invalid_peer.send_json(HELLO | invalid)
                 assert invalid_peer.receive()["code"] == 4400
             assert asyncio.run(store.get_tunnel(tid)).status.value == "ACTIVE"
             with connect() as replacement:
-                replacement.send_json(HELLO)
-                assert replacement.receive_json()["type"] == "ready"
+                replacement.send_json(HELLO | {"permissions": 2})
+                ready = replacement.receive_json()
+                assert ready["type"] == "ready" and ready["permissions"] == 2
                 assert healthy.receive()["code"] == 4001
                 assert asyncio.run(store.get_tunnel(tid)).status.value == "ACTIVE"
 

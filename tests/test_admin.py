@@ -425,11 +425,13 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
         previous = await grant()
         assert previous[1] == "{}"
         for limits in [{"unknown": {}}, {target: None}, {target: {"a/../b": "l"}},
-                       {target: {"docs": "w"}}, {target: {"docs": "x"}}]:
+                       {target: {"docs": "w"}}, {target: {"docs": "x"}},
+                       {target: {"docs": "ask"}}, {target: {"svc.mcp/bin": "ask"}},
+                       {target: {"svc.mcp/bin/tool": "auto"}}]:
             rejected = await post(client, "grant-hosts", id=key, hosts=[target], rules=limits)
             assert rejected.status_code == 400
             assert await grant() == previous
-        rules = {target: {"docs/sub": "lr", "service.mcp/bin/tool": "x"}}
+        rules = {target: {"docs/sub": "lr", "service.mcp/bin/tool": "x", "service.mcp/bin/send": "ask"}}
         assert (await post(client, "grant-hosts", id=key, hosts=[target], rules=rules)).status_code == 200
         current = await grant()
         assert previous[0] != current[0]

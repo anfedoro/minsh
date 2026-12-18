@@ -23,7 +23,8 @@ func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[
 	view := *e
 	view.volumes = make(map[string]*volume)
 	for target, mode := range rules {
-		if !config.ValidRule(target, "") || mode != "x" && !config.ValidRule(target, mode) {
+		toolRule := mode == "x" || mode == "ask"
+		if !config.ValidRule(target, "") || !toolRule && !config.ValidRule(target, mode) {
 			return failure(unavailable)
 		}
 		name, rel, _ := strings.Cut(target, "/")
@@ -33,11 +34,10 @@ func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[
 		}
 		if original.svc != nil {
 			tool, ok := strings.CutPrefix(rel, "bin/")
-			rawName, err := url.PathUnescape(tool)
-			if !ok || !component(tool) || mode != "x" || err != nil || original.svc.policy == nil && !slices.Contains(original.AllowTools, rawName) {
+			if !ok || !component(tool) || !toolRule || original.toolMode(tool) == "deny" {
 				continue
 			}
-		} else if mode == "x" {
+		} else if toolRule {
 			continue
 		}
 		v := view.volumes[name]
@@ -58,7 +58,34 @@ func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[
 }
 
 func (v *volume) tool(name string) bool {
-	return v.grant == nil || v.grant["bin/"+name] == "x"
+	return v.toolMode(name) != "deny"
+}
+
+// A nil grant is local execution or Full access. In a scoped grant an
+// omitted tool is denied. Legacy "x" only allows what the host permits.
+func (v *volume) toolMode(name string) string {
+	raw, err := url.PathUnescape(name)
+	if err != nil || v.svc == nil || v.svc.policy == nil && !slices.Contains(v.AllowTools, raw) {
+		return "deny"
+	}
+	mode, set := v.ToolModes[raw]
+	if !set {
+		mode = "allow"
+	}
+	if mode != "allow" && mode != "ask" {
+		return "deny"
+	}
+	if v.grant == nil {
+		return mode
+	}
+	switch v.grant["bin/"+name] {
+	case "x":
+		return mode
+	case "ask":
+		return "ask"
+	default:
+		return "deny"
+	}
 }
 
 func permits(rules map[string]string, rel string, bit rune, defaultAllow bool) bool {

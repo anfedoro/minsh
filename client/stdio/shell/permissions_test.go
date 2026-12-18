@@ -8,6 +8,114 @@ import (
 	"testing"
 )
 
+func setToolModes(t *testing.T, path, modes string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, "tool_modes = "+modes+"\n"...), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestToolPermissionMatrix(t *testing.T) {
+	const target = "sample.mcp/bin/search"
+	const tool = "/demo.host/" + target
+	const call = tool + " --query test"
+	for _, row := range []struct {
+		local, allow, ask, deny string
+	}{
+		{"allow", "allow", "ask", "deny"},
+		{"ask", "ask", "ask", "deny"},
+		{"deny", "deny", "deny", "deny"},
+	} {
+		t.Run(row.local, func(t *testing.T) {
+			p, _, counter := fixture(t)
+			setToolModes(t, p.ConfigPath, `{search = "`+row.local+`"}`)
+			e, err := Open(p, "policy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			found := false
+			for _, item := range e.Inventory()["resources"].([]object) {
+				if item["path"] == target && item["local_mode"] == row.local {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("missing local mode")
+			}
+			wantCalls := 0
+			for _, key := range []struct {
+				id    string
+				rules map[string]string
+				want  string
+			}{
+				{"allow", map[string]string{target: "x"}, row.allow},
+				{"ask", map[string]string{target: "ask"}, row.ask},
+				{"deny", map[string]string{}, row.deny},
+				{"invalid", map[string]string{target: "maybe"}, "deny"},
+				{"full", nil, row.local},
+			} {
+				run := func(line string) *result {
+					if key.rules == nil {
+						return e.Execute(t.Context(), key.id, line)
+					}
+					return e.ExecuteScoped(t.Context(), key.id, line, key.rules)
+				}
+				if r := run(tool + " --help"); r.IsError != (key.want == "deny") {
+					t.Fatal(key.id, show(r))
+				}
+				if r := run("tree /demo.host"); strings.Contains(show(r), target) != (key.want != "deny") {
+					t.Fatal(key.id, show(r))
+				}
+				lines := []string{call}
+				if key.want != "allow" {
+					lines = append(lines, "nohup "+call, `echo '{"query":"test"}' | `+tool+` | jq '.results'`)
+				} else {
+					wantCalls++
+				}
+				for _, line := range lines {
+					r := run(line)
+					if r.IsError != (key.want != "allow") || strings.Contains(show(r), "confirmation required") != (key.want == "ask") {
+						t.Fatal(key.id, line, show(r))
+					}
+				}
+				got, err := os.ReadFile(counter)
+				if err != nil && !os.IsNotExist(err) || strings.Count(string(got), "\n") != wantCalls {
+					t.Fatal(key.id, "unexpected tool calls", string(got), err)
+				}
+			}
+		})
+	}
+}
+
+func TestToolModeConfig(t *testing.T) {
+	for _, modes := range []string{`{search="auto"}`, `{search=""}`, `{forbidden="allow"}`} {
+		p, _, _ := fixture(t)
+		setToolModes(t, p.ConfigPath, modes)
+		if _, err := config.Load(p.ConfigPath); err == nil {
+			t.Fatal("accepted", modes)
+		}
+	}
+	p, _, _ := fixture(t)
+	setToolModes(t, p.ConfigPath, `{search="ask"}`)
+	for _, delta := range []string{"+x", "-x"} {
+		if err := config.Chmod(p.ConfigPath, p.StateDir, delta, "sample.mcp/bin/search"); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(p.ConfigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (cfg.Mounts[1].ToolModes["search"] == "ask") != (delta == "+x") {
+			t.Fatal("wrong override after", delta)
+		}
+	}
+}
+
 func TestScopedResources(t *testing.T) {
 	p, root, counter := fixture(t)
 	for _, file := range []string{"work/a", "work/b", "work/c", "work/hidden/a", "outside/secret"} {

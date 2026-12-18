@@ -59,7 +59,7 @@ def label(data):
 
 
 def encode_rules(rules):
-    """Only explicit virtual paths and known read operations cross the tunnel."""
+    """Omitted tools are denied. Preserve legacy x grants as Allow."""
     if not isinstance(rules, dict) or len(rules) > 256:
         raise HTTPException(400, "Invalid access rules.")
     canonical = {}
@@ -72,12 +72,14 @@ def encode_rules(rules):
             or not isinstance(mode, str)
         ):
             raise HTTPException(400, "Invalid resource path.")
-        if mode == "x":
+        if mode in ("x", "ask"):
             if len(parts) != 3 or not parts[0].endswith(".mcp") or parts[1] != "bin":
                 raise HTTPException(400, "Select a specific MCP tool.")
+            canonical[path] = mode
+            continue
         elif len(mode) != len(set(mode)) or not set(mode) <= set("lrsip"):
             raise HTTPException(400, "Invalid permissions.")
-        canonical[path] = "".join(bit for bit in "lrsipx" if bit in mode)
+        canonical[path] = "".join(bit for bit in "lrsip" if bit in mode)
     return json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -169,7 +171,8 @@ def mount_admin(
                 info = dict(host)
                 del info["tunnel_id"], info["credential_generation"]
                 info["inventory"] = channel.inventory if channel else None
-                info["scoped"] = bool(channel and channel.scoped)
+                info["scoped"] = bool(channel and channel.permissions)
+                info["tool_modes"] = bool(channel and channel.permissions == 2)
                 info["services"] = [dict(s) for s in services if s["connector_id"] == host["id"]]
                 return info
 

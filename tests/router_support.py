@@ -33,6 +33,7 @@ class Grants:
                     "connector_id": "device",
                     "credential_generation": 1,
                     "grant_id": "grant",
+                    "rules": None,
                 }
             }
             if self.active

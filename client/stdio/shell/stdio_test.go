@@ -33,6 +33,25 @@ func TestStdioBinary(t *testing.T) {
 	if b, err := exec.CommandContext(ctx, "go", "build", "-o", exe, "../../cmd/minsh-client").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, b)
 	}
+	t.Run("local Ask", func(t *testing.T) {
+		local, _, counter := fixture(t)
+		setToolModes(t, local.ConfigPath, `{search="ask"}`)
+		cmd := exec.CommandContext(ctx, exe, "--config", local.ConfigPath, "--state-dir", local.StateDir, "stdio")
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		for _, prefix := range []string{"", "nohup "} {
+			r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "minsh", Arguments: object{"command": prefix + "/demo.host/sample.mcp/bin/search --query test"}})
+			if err != nil || !r.IsError || !strings.Contains(show(r), "confirmation required") {
+				t.Fatal(err, show(r))
+			}
+		}
+		if _, err := os.Stat(counter); !os.IsNotExist(err) {
+			t.Fatal("provider received a call", err)
+		}
+	})
 	cmd := exec.CommandContext(ctx, exe, "--config", p.ConfigPath, "--state-dir", p.StateDir, "stdio")
 	cmd.Stderr = os.Stderr
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)

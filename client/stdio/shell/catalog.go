@@ -355,7 +355,7 @@ func arguments(t *mcp.Tool, c command) (object, error) {
 	return args, nil
 }
 
-func (s *service) prepare(ctx context.Context, c command, current func() bool) (func(context.Context) (*result, error), error) {
+func (s *service) prepare(ctx context.Context, c command, current func() bool, mode string) (func(context.Context) (*result, error), error) {
 	cat, e := s.snapshot(ctx)
 	if e != nil {
 		return nil, e
@@ -371,6 +371,13 @@ func (s *service) prepare(ctx context.Context, c command, current func() bool) (
 	args, e := arguments(tool, c)
 	if e != nil {
 		return nil, e
+	}
+	// Stop before creating a job or passing arguments to the provider.
+	if mode == "ask" {
+		return nil, errors.New("user confirmation required but unavailable. Tool was not run")
+	}
+	if mode != "allow" {
+		return nil, unavailable
 	}
 	return func(ctx context.Context) (*result, error) {
 		fresh, e := s.snapshot(ctx)

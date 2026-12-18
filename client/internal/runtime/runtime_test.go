@@ -14,6 +14,34 @@ import (
 	"minsh/client/internal/version"
 )
 
+func TestShellPermissionContext(t *testing.T) {
+	m := shellRequest{Type: "request", ID: "id", Caller: "grant", Permissions: 2}
+	if !m.valid() {
+		t.Fatal("full grant rejected")
+	}
+	m.Type = "scoped_request"
+	if m.valid() {
+		t.Fatal("missing custom policy accepted")
+	}
+	m.Rules = map[string]string{}
+	if !m.valid() {
+		t.Fatal("explicit deny-all rejected")
+	}
+	for _, change := range []func(*shellRequest){
+		func(r *shellRequest) { r.Type = "request" },
+		func(r *shellRequest) { r.Caller = "" },
+		func(r *shellRequest) { r.Permissions = 0 },
+		func(r *shellRequest) { r.Permissions = 1 },
+		func(r *shellRequest) { r.Permissions = 3 },
+	} {
+		bad := m
+		change(&bad)
+		if bad.valid() {
+			t.Fatal("invalid permission context accepted", bad)
+		}
+	}
+}
+
 func TestNewControlDoesNotLoadConfig(t *testing.T) {
 	stateDir := t.TempDir()
 	configPath := filepath.Join(stateDir, "malformed.toml")

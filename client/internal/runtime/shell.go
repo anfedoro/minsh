@@ -19,6 +19,23 @@ import (
 // ErrTunnelCredentialsRejected is terminal for the current enrollment.
 var ErrTunnelCredentialsRejected = errors.New("tunnel credentials rejected; check the endpoint and run login")
 
+// Version 2 requires an explicit grant context even for Full access.
+const permissionVersion = 2
+
+type shellRequest struct {
+	Type, ID, Caller, Command, Tag string
+	Rules                          map[string]string
+	Permissions                    int
+	Timeout                        int `json:"timeout_seconds"`
+}
+
+func (m shellRequest) valid() bool {
+	if m.Permissions != permissionVersion || m.ID == "" || m.Caller == "" {
+		return false
+	}
+	return m.Type == "request" && m.Rules == nil || m.Type == "scoped_request" && m.Rules != nil
+}
+
 // The engine outlives individual connections. A reconnect always gets a fresh
 // connection context, while accepted nohup jobs run under their own context.
 func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string, out io.Writer) error {
@@ -109,7 +126,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		return conn.Write(deadline, body)
 	}
 	version := engine.TreeVersion()
-	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": 1, "inventory": engine.Inventory(), "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
+	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": permissionVersion, "inventory": engine.Inventory(), "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
 		return err
 	}
 	timeout, stop := context.WithTimeout(ctx, 15*time.Second)
@@ -118,9 +135,16 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 	if err != nil {
 		return err
 	}
-	var welcome struct{ Type, Host string }
+	var welcome struct {
+		Type, Host  string
+		Permissions int
+	}
 	if json.Unmarshal(b, &welcome) != nil || welcome.Type != "ready" || !engine.SetHost(welcome.Host) {
 		return errors.New("invalid host assignment")
+	}
+	if welcome.Permissions != permissionVersion {
+		fmt.Fprintln(out, "Incompatible permissions protocol. Update the MINSH server first.")
+		return errors.New("incompatible permissions protocol")
 	}
 	report.Ready(welcome.Host)
 	fmt.Fprintln(out, "Connected to MINSH; shell ready")
@@ -165,12 +189,8 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		if err != nil {
 			return err
 		}
-		var msg struct {
-			Type, ID, Caller, Command, Tag string
-			Rules                          map[string]string
-			Timeout                        int `json:"timeout_seconds"`
-		}
-		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil || (msg.Type != "request" && msg.Type != "scoped_request") || (msg.Type == "request" && msg.Rules != nil) || msg.ID == "" || msg.Caller == "" {
+		var msg shellRequest
+		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil || !msg.valid() {
 			return errors.New("unexpected router frame")
 		}
 		select {

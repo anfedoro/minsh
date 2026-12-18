@@ -39,7 +39,7 @@ func (e *Engine) Inventory() object {
 				if id == "." || id == ".." {
 					id = strings.ReplaceAll(id, ".", "%2E")
 				}
-				item := object{"path": name + "/bin/" + id, "kind": "tool", "mode": "x"}
+				item := object{"path": name + "/bin/" + id, "kind": "tool", "mode": "x", "local_mode": v.toolMode(id)}
 				if v.svc.policy != nil {
 					item["available"] = true
 				} else if seen != nil {

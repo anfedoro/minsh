@@ -354,6 +354,9 @@ def list_mail() -> dict[str, list[dict[str, str]]]:
 
 @mcp.tool()
 async def read_mail(message: str) -> dict[str, str]:
+    if message == "permission-check":
+        with Path(__file__).with_suffix(".calls").open("a") as calls:
+            calls.write("1")
     if message == "drop-reply":
         with Path(__file__).with_suffix(".received").open("a") as calls:
             calls.write("1")
@@ -1049,6 +1052,34 @@ mcp.run(transport="stdio")
                 else:
                     assert (await run("cat " + new_path + "/status")).isError
                     assert (await run("kill " + new_path)).isError
+            # Use two real API keys on the same connection to the host.
+            target = "archive.mcp/bin/read_mail"
+            call = f"/demo.host/{target} --message permission-check"
+            calls = archive.with_suffix(".calls")
+            assert displayed["tool_modes"]
+            assert any(r["path"] == target and r["local_mode"] == "allow"
+                       for r in displayed["inventory"]["resources"])
+            await change("grant-hosts", id=key.split("_")[1], hosts=[host],
+                         rules={host: {target: "ask"}})
+            for line in (call, "nohup " + call, call + " | jq '.subject'"):
+                blocked = await run(line)
+                assert blocked.isError and "confirmation required" in blocked.content[0].text
+            assert not calls.exists()
+            second = await change("create-key", label="Second", hosts=[host],
+                                  rules={host: {target: "x"}})
+            async with (
+                httpx.AsyncClient(headers={"Authorization": "Bearer " + second["key"]},
+                                  trust_env=False, verify=verify) as second_chat,
+                streamable_http_client(base + "/", http_client=second_chat) as (r2, w2, _),
+                ClientSession(r2, w2) as session2,
+            ):
+                await session2.initialize()
+                assert not (await session2.call_tool("minsh", {"command": call})).isError
+            assert (await run(call)).isError
+            await change("grant-hosts", id=key.split("_")[1], hosts=[host], rules={host: {}})
+            denied = await run(call)
+            assert denied.isError and "confirmation" not in denied.content[0].text
+            assert calls.read_text() == "1"
             # Stop the client before revocation. Exercise the saved credentials
             # with a valid profile so a local config error cannot pass this test.
             restarted.terminate()

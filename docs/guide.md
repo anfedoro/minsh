@@ -432,6 +432,21 @@ filesystem mounts are read-only. An empty `allow_tools` grants no calls.
 Use separate read-only service credentials where possible. New tools
 stay unavailable until explicitly allowed.
 
+For per-tool limits, add `tool_modes` to the same MCP mount. Use exact
+provider names from `allow_tools`. A listed tool without a `tool_modes`
+entry keeps **Allow**. A mode cannot add a tool to the list.
+
+```toml
+allow_tools = ["list_mail", "send_mail", "delete_mail"]
+tool_modes = { list_mail = "allow", send_mail = "ask", delete_mail = "deny" }
+```
+
+**Allow** permits a call after argument validation. **Ask** keeps the tool
+and its help visible, but blocks execution in this build because interactive
+confirmation is not available yet. **Deny** hides the tool from the agent.
+The host applies these limits to local stdio, remote calls, pipelines and
+`nohup`. A blocked call creates no background job.
+
 Run `minsh config validate` and `minsh config show`. Use the local CLI to
 change a mount, a relative file or directory, or one tool in the allowlist.
 
@@ -554,6 +569,13 @@ key, expand it under **Active keys**. Check a host and choose its access.
 - **Full access** includes everything the local client allows now and
   in the future. Saving it replaces custom rules for this host. Local
   restrictions still apply. Older host-wide grants use this mode.
+
+For each tool under **Custom access**, compare **Local** (the host limit),
+**Key** (your selection) and **Effective** (the result after saving).
+**Deny** takes precedence over **Ask**, then **Allow**. New tools default
+to **Deny** for this key. Saving all tools as **Deny** keeps the host
+assignment. **Unknown** means the console has no current local policy.
+The client always checks permissions again before running a tool.
 
 Here Open WebUI can query invoices on `office.host`. It cannot check bank
 payments or use the other two hosts.
@@ -776,6 +798,12 @@ current digest. File contents, tool results and job data are never cached
 by the server.
 
 ## Upgrade from earlier MINSH builds
+
+For three-state tool permissions, update the server first. The new client
+requires permission protocol version 2. Clients from 0.2.0 can still use
+existing grants on the new server. If a key has an **Ask** rule on an
+older client, the server blocks that key on the entire host until the
+client is updated. Other hosts and keys are unaffected.
 
 For 0.1.x, upgrade the server first, then [update each client](#update-or-remove-a-packaged-client).
 Existing active host grants keep **Full access**. Review them under **API keys**.

@@ -68,6 +68,7 @@ func changeMode(m *model.Mount, delta, rel string) error {
 		}
 		if !add {
 			m.AllowTools = slices.DeleteFunc(m.AllowTools, func(t string) bool { return t == name })
+			delete(m.ToolModes, name)
 		}
 		return nil
 	}

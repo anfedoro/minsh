@@ -50,6 +50,7 @@ type Mount struct {
 	Exclude      []string          `toml:"exclude,omitempty"`
 	Command      []string          `toml:"command,omitempty"`
 	AllowTools   []string          `toml:"allow_tools,omitempty"`
+	ToolModes    map[string]string `toml:"tool_modes,omitempty"`
 }
 
 func (m Mount) Node() string {
