@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.1 (prerelease)
+
+The host can now ask for confirmation before an MCP tool runs. For example,
+allow a mail search, ask before sending a message and deny deletion.
+
+- Set **Allow**, **Ask** or **Deny** for each tool in the host configuration
+  and narrow access per API key in the owner console. The stricter rule wins.
+- **Ask** keeps tool help visible. A compatible MCP app can request one-time
+  approval for the specific call, including a background job. Declining,
+  cancelling, losing access or missing the deadline prevents execution.
+- For remote calls, enable **Trust this app to confirm Ask calls** separately
+  for each key and host. It defaults to off, even with Full access. Only
+  trust an app that presents the request to a person. Check the original
+  arguments before approving because the form hides their values.
+- Update both server and host client. Back up the server database before
+  upgrading. The server adds a trust flag to existing host grants.
+
+See the [confirmation guide](docs/guide.md#confirm-an-ask-call-in-the-chat).
+
 ## 0.2.0
 
 A chat can now look up an invoice on a host without gaining access to the

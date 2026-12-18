@@ -1,6 +1,6 @@
 [project]
 name = "minsh-server"
-version = "0.2.0"
+version = "0.2.1"
 description = "Self-hosted MCP gateway with a local owner console"
 readme = "README.md"
 license = "Apache-2.0"
