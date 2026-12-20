@@ -86,8 +86,12 @@ async def check_approvals(base, chat, key, other_key, call, calls, change, host,
         response.raise_for_status()
         return response.json()["result"]
 
-    assert "2026-07-28" in (await request("server/discover"))["supportedVersions"]
-    assert (await request("tools/list"))["tools"][0]["name"] == "minsh"
+    discovery = await request("server/discover")
+    listing = await request("tools/list")
+    assert "2026-07-28" in discovery["supportedVersions"]
+    assert listing["tools"][0]["name"] == "minsh"
+    for result in (discovery, listing):
+        assert result["cacheScope"] == "private" and result["ttlMs"] == 0
     initial = await request()
     assert initial["resultType"] == "input_required" and "permission-check" not in str(initial)
     assert initial["inputRequests"]["approval"]["method"] == "elicitation/create"
@@ -722,6 +726,10 @@ mcp.run(transport="stdio")
                     "help intro",
                     "help",
                     "cat --help",
+                    "cat /demo.host/workspace/sample.txt --help",
+                    r"grep -E /demo.host/workspace 'Execute\(|runShell|shell\.Open' --help",
+                    "cat /demo.host/AGENTS.md; echo ---; cat /demo.host/mail.mcp/AGENTS.md; echo ---; ls /demo.host/mail.mcp/bin",
+                    "cat /demo.host/workspace/sample.txt | grep -i WORKSPACE; echo 'a;b'",
                     "help grep",
                     "ls /demo.host",
                     "cat /demo.host/workspace/sample.txt",
@@ -742,7 +750,7 @@ mcp.run(transport="stdio")
                     "cat /demo.host/workspace/.env",
                 ]:
                     want_json = (
-                        "scan.pdf" in line or line.startswith("echo ")
+                        "scan.pdf" in line or line.startswith("echo ") or "grep -i WORKSPACE" in line
                         or line == "grep /demo.host/workspace workspace --depth 1"
                     )
                     request = line + " --json" if want_json else line
@@ -756,7 +764,13 @@ mcp.run(transport="stdio")
                         assert direct.content == remote.content
                     assert direct.structuredContent == remote.structuredContent
                     if line.startswith("grep -E "):
-                        assert remote.content[0].text == "1"
+                        if line.endswith("--help"):
+                            assert "Run help grep" in remote.content[0].text
+                        else:
+                            assert remote.content[0].text == "1"
+                    if "grep -i WORKSPACE" in line:
+                        entries = remote.structuredContent["results"]
+                        assert "workspace" in entries[0]["text"] and entries[1]["text"] == "a;b"
                     if line == "grep /demo.host/workspace workspace --depth 1":
                         coverage = remote.structuredContent
                         assert coverage["text_objects"] == 1

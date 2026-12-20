@@ -192,19 +192,22 @@ class ApiKeyStore:
             ).fetchall()
             return {r["alias"]: dict(r) for r in rows}
 
-    async def count_denied(self, principal: Principal, host: str) -> None:
+    async def count_denied(self, principal: Principal, host: str) -> str | None:
         # Never attribute guessed names to a different owner.
         async with await self._connect() as db:
-            await db.execute(
+            cursor = await db.execute(
                 """
                 INSERT INTO minsh_counts
                 SELECT date('now'),c.connector_id,'denied',1 FROM connectors c
                 JOIN minsh_aliases a USING(connector_id)
                 WHERE a.alias=? AND c.owner_principal_id=?
                 ON CONFLICT(day,connector_id,outcome) DO UPDATE SET calls=calls+1
+                RETURNING connector_id
                 """,
                 (host, principal.id),
             )
+            row = await cursor.fetchone()
+            return row[0] if row else None
 
     async def count(self, connector_id: str, outcome: str) -> None:
         async with await self._connect() as db:

@@ -4,16 +4,44 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MINSH · Owner console</title>
+  <script src="/admin/console.js"></script>
+  <script defer src="/admin/events.js"></script>
   <link rel="stylesheet" href="/admin/style.css">
   <script defer src="/admin/app.js"></script>
 </head>
 <body>
-  <header><div class="wrap bar">
-    <strong><b aria-hidden="true">&gt;_</b> MINSH</strong>
-    <span>Owner console</span>
+  <header><div class="bar">
+    <button class="icon" id="menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false" hidden></button>
+    <strong class="brand"><b aria-hidden="true">&gt;_</b> MINSH</strong>
+    <span id="version"></span>
+    <div id="endpoint-bar" class="endpoint" hidden><span id="endpoint-label">MCP endpoint</span> <code id="endpoint"></code> <button class="quiet" id="copy">Copy URL</button></div>
+    <div class="tools">
+    <label class="theme"><span>Theme</span>
+      <select id="theme" aria-label="Theme">
+        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select>
+    </label>
     <button id="logout" class="quiet" hidden>Sign out</button>
+    </div>
   </div></header>
-  <main class="wrap">
+  <aside id="sidebar" hidden>
+    <nav aria-label="Owner console">
+      <details open><summary>Monitor</summary>
+        <button data-section="overview">Overview</button>
+        <button data-section="map">Access map</button>
+        <button data-section="events">Events</button>
+      </details>
+      <details open><summary>Manage</summary>
+        <button data-section="hosts">Hosts</button>
+        <button data-section="keys">API &amp; Permissions</button>
+        <button data-section="security">Passkeys</button>
+      </details>
+      <details open><summary>System</summary>
+        <button data-section="guide">Guide</button>
+      </details>
+    </nav>
+  </aside>
+  <main>
     <noscript>Enable JavaScript to sign in with a passkey.</noscript>
     <div id="notice" role="status" hidden></div>
     <section id="gate" hidden>
@@ -28,14 +56,89 @@
       </form>
     </section>
     <div id="dashboard" hidden>
-      <h1>Access</h1>
-      <div class="endpoint"><span id="endpoint-label">MCP endpoint</span> <code id="endpoint"></code> <button class="quiet" id="copy">Copy URL</button></div>
-      <nav aria-label="Manage access">
-        <button data-section="hosts">Hosts</button>
-        <button data-section="keys">API keys</button>
-        <button data-section="security">Passkeys</button>
-      </nav>
-      <section id="hosts">
+      <div class="page-title"><h1 id="page-title"></h1>
+        <div id="monitor-controls"><span id="updated" role="status"></span>
+          <button class="quiet" id="sync">Refresh</button></div>
+      </div>
+      <div id="narrow-endpoint"></div>
+      <small id="gaps" role="status" hidden>Some monitoring records were lost. Totals may be incomplete.</small>
+      <section id="overview" hidden>
+        <div id="metrics"></div>
+        <div class="panel">
+          <div class="split">
+            <div class="series" role="group" aria-label="Activity chart">
+              <button data-series="host">Host requests</button>
+              <button data-series="call">MCP calls</button>
+              <button data-series="protocol">Protocol</button>
+            </div>
+            <small id="window">Last 7 days · UTC</small>
+          </div>
+          <div id="chart"></div>
+          <div class="legend"><span>Success</span><span>Denied</span><span>Error</span></div>
+        </div>
+        <div class="columns">
+          <div class="panel">
+            <div class="split"><h2>Hosts</h2><button class="text" data-open="hosts">Manage hosts</button></div>
+            <div id="recent-hosts"></div>
+          </div>
+          <div class="panel">
+            <div class="split"><h2>Recent changes</h2><button class="text" data-open="history">View history</button></div>
+            <div id="recent-changes"></div>
+          </div>
+        </div>
+      </section>
+      <section id="map" class="panel" hidden>
+        <div class="split">
+          <label for="map-key">API key</label>
+          <select id="map-key"></select>
+          <button id="edit-access" class="quiet">Edit access</button>
+        </div>
+        <div class="split live-bar">
+          <span id="stream-state" role="status">Connecting…</span>
+          <label><input id="motion" type="checkbox" checked> Animate routes</label>
+          <button class="quiet" id="pause">Pause</button>
+        </div>
+        <div id="routes"></div>
+        <details id="request-log">
+          <summary>Request log <span id="log-count"></span></summary>
+          <div id="terminal" tabindex="0" aria-label="Recent requests for this key"></div>
+        </details>
+        <div id="route-detail"></div>
+      </section>
+      <section id="events" hidden>
+        <div class="panel">
+          <div class="filters">
+            <label>UTC date<select id="event-day"></select></label>
+            <label>Category<select id="event-category">
+              <option value="">All events</option><option value="call">MCP calls</option>
+              <option value="protocol">MCP protocol</option>
+              <option value="auth">Failed auth</option><option value="connection">Connections</option>
+              <option value="access">Access changes</option>
+            </select></label>
+            <label>Result<select id="event-result">
+              <option value="">All results</option><option value="success">Success</option>
+              <option value="denied">Denied</option><option value="error">Errors</option>
+            </select></label>
+            <button id="reset-events" class="text">Reset</button>
+          </div>
+          <small>Latest 5,000 calls, protocol events and connections over 7 UTC days. Protocol status reflects the server response. Failed API key checks are grouped by hour. Access history retains the last 50 changes.</small>
+          <div id="records"></div>
+          <div class="split" id="pages">
+            <button id="newer" class="quiet">Newer</button><small id="range"></small>
+            <button id="older" class="quiet">Older</button>
+          </div>
+        </div>
+      </section>
+      <section id="guide" class="panel" hidden>
+        <h2>Connect a host</h2>
+        <p>Run <code>minsh login</code> on your host, review the code in Hosts and authorize the connection. Start the client to publish its catalog.</p>
+        <h2>Connect a chat</h2>
+        <p>Create a separate key in API &amp; Permissions. Select the hosts and resources this chat can use. Copy the MCP endpoint above and configure Streamable HTTP with a Bearer token.</p>
+        <h2>Check access</h2>
+        <p>Review assignments on the Access map. Full access follows the host’s current and future local policy. Custom access can restrict it further. Ask requires a supported chat app trusted to confirm calls.</p>
+        <a href="https://github.com/anfedoro/minsh/blob/main/docs/guide.md" target="_blank" rel="noopener noreferrer">Full guide on GitHub ↗</a>
+      </section>
+      <section id="hosts" class="panel" hidden>
         <h2 id="pair-label">Connect a host</h2>
         <p>Enter the eight-digit code shown by the client on your machine.</p>
         <form id="pair">
@@ -49,7 +152,7 @@
         </div>
         <div class="heading"><h2 id="hosts-label">Hosts</h2><button class="quiet" id="refresh">Refresh</button></div>
         <ul id="host-list"></ul>
-        <details class="activity">
+        <details class="activity" id="change-log">
           <summary>Recent access changes</summary>
           <ul id="history"></ul>
         </details>
@@ -58,7 +161,7 @@
           <p>Unavailable in read-only mode. MINSH cannot submit or apply file changes.</p>
         </details>
       </section>
-      <section id="keys" hidden>
+      <section id="keys" class="panel" hidden>
         <h2 id="keys-label">Active keys</h2>
         <ul id="key-list"></ul>
         <h2>Create an API key</h2>
@@ -76,7 +179,7 @@
           <button id="copy-key">Copy key</button> <button class="quiet" id="done">Done</button>
         </div>
       </section>
-      <section id="security" hidden>
+      <section id="security" class="panel" hidden>
         <h2 id="backup-label">Add a backup passkey</h2>
         <div id="confirm-backup">
           <p>Step 1 of 2. Name the new passkey, then sign in with a passkey you already use for MINSH.</p>

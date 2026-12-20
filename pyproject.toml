@@ -1,6 +1,6 @@
 [project]
 name = "minsh-server"
-version = "0.2.1"
+version = "0.3.0"
 description = "Self-hosted MCP gateway with a local owner console"
 readme = "README.md"
 license = "Apache-2.0"
@@ -28,6 +28,7 @@ build-backend = "uv_build"
 
 [tool.ruff.per-file-target-version]
 "deploy/inspect-openwebui.py" = "py310"
+"tools/minsh-verify/verify.py" = "py311"
 
 [dependency-groups]
 dev = [

@@ -7,6 +7,8 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from minsh_server import __version__
+from minsh_server.events import mount_events
 from minsh_server.limits import EnrollmentRateLimiter
 from minsh_server.storage import _digest, _now
 
@@ -89,6 +91,14 @@ def mount_admin(
     ceremonies = Passkeys(owners)
     login_limit = EnrollmentRateLimiter()
     assets = Path(__file__).with_name("web")
+    if router and router.journal:
+        mount_events(app, router.journal, HEADERS)
+
+    @app.get("/admin/events.js", include_in_schema=False)
+    async def events_script():
+        return Response(
+            (assets / "events.js").read_text(), media_type="text/javascript", headers=HEADERS
+        )
 
     @app.get("/device", include_in_schema=False)
     @app.get("/account/api-keys", include_in_schema=False)
@@ -112,6 +122,12 @@ def mount_admin(
     async def styles():
         return Response(
             (assets / "style.css").read_text(), media_type="text/css", headers=HEADERS
+        )
+
+    @app.get("/admin/console.js", include_in_schema=False)
+    async def console_script():
+        return Response(
+            (assets / "console.js").read_text(), media_type="text/javascript", headers=HEADERS
         )
 
     @app.get("/admin/state", include_in_schema=False)
@@ -148,18 +164,28 @@ def mount_admin(
                 JOIN minsh_auth_keys USING(key_id) WHERE principal_id=? AND revoked_at IS NULL""",
                 (principal,),
             )
+            # Use one UTC boundary for all seven buckets, including quiet days.
+            today = (await one(db, "SELECT date('now')"))[0]
             usage = await rows(
                 db,
-                """SELECT connector_id, outcome, SUM(calls) AS calls FROM minsh_counts
-                JOIN connectors USING(connector_id) WHERE owner_principal_id=? AND day>=date('now','-6 days')
-                GROUP BY connector_id,outcome""",
-                (principal,),
+                """SELECT day,connector_id,outcome,calls FROM minsh_counts
+                JOIN connectors USING(connector_id) WHERE owner_principal_id=?
+                AND day BETWEEN date(?,'-6 days') AND ?""",
+                (principal, today, today),
             )
+            totals = {}
+            daily = {}
+            for entry in usage:
+                for counts in (totals.setdefault(entry["connector_id"], {}),
+                               daily.setdefault(entry["day"], {})):
+                    outcome = entry["outcome"]
+                    counts[outcome] = counts.get(outcome, 0) + entry["calls"]
             services = await rows(
                 db,
                 """SELECT connector_id,service,outcome,SUM(calls) AS calls FROM minsh_service_counts
-                JOIN connectors USING(connector_id) WHERE owner_principal_id=? AND day>=date('now','-6 days')
-                GROUP BY connector_id,service,outcome""", (principal,),
+                JOIN connectors USING(connector_id) WHERE owner_principal_id=?
+                AND day BETWEEN date(?,'-6 days') AND ?
+                GROUP BY connector_id,service,outcome""", (principal, today, today),
             )
             history = await rows(
                 db, """SELECT created,action,target,host FROM minsh_access_history
@@ -171,6 +197,8 @@ def mount_admin(
                 info = dict(host)
                 del info["tunnel_id"], info["credential_generation"]
                 info["inventory"] = channel.inventory if channel else None
+                info["online"] = channel is not None
+                info["client"] = channel.update.snapshot() if channel else None
                 info["scoped"] = bool(channel and channel.permissions)
                 info["tool_modes"] = bool(channel and channel.permissions == 2)
                 info["elicitation"] = bool(channel and channel.elicitation)
@@ -181,15 +209,16 @@ def mount_admin(
                 {
                     "mode": "admin",
                     "history": list(map(dict, history)),
-                    "endpoint": owners.origin + "/",
+                    "endpoint": owners.origin + "/mcp",
+                    "version": __version__,
+                    "today": today,
+                    "daily": daily,
+                    "monitor": await router.journal.summary(db, principal, today)
+                    if router and router.journal else None,
                     "hosts": [
                         dict(
                             host_state(h),
-                            usage={
-                                u["outcome"]: u["calls"]
-                                for u in usage
-                                if u["connector_id"] == h["id"]
-                            },
+                            usage=totals.get(h["id"], {}),
                         )
                         for h in hosts
                     ],
@@ -257,6 +286,40 @@ def mount_admin(
                     path="/",
                 )
             return response
+
+        if action in ("client-status", "check-client", "update-client"):
+            requested = field(data, "version", 32) if action == "update-client" else ""
+            if action == "update-client" and not requested:
+                raise HTTPException(400, "Select a client version.")
+            async with owners.transaction(write=False) as db:
+                session = await owners.session(db, cookie)
+                if not session:
+                    raise HTTPException(401, "Please sign in again.")
+                host = await one(
+                    db,
+                    """SELECT tunnel_id, credential_generation FROM connectors
+                    JOIN tunnels USING(connector_id)
+                    WHERE connector_id=? AND owner_principal_id=? AND status='ACTIVE'""",
+                    (target, session[0]),
+                )
+                if not host:
+                    raise HTTPException(404, "Active host not found.")
+            channel = router.current(host) if router else None
+            if action == "client-status":
+                return JSONResponse(channel.update.snapshot() if channel else
+                                    {"status": "offline"}, headers=HEADERS)
+            if not channel:
+                raise HTTPException(409, "Host offline. Reconnect and try again.")
+            await channel.update.request(channel, requested)
+            if requested:
+                async with owners.transaction() as db:
+                    await db.execute(
+                        "INSERT INTO minsh_access_history VALUES(?,?,?,?,?)",
+                        (session[0], _now().isoformat(), "client-update-requested", target, requested),
+                    )
+                    await db.execute("""DELETE FROM minsh_access_history WHERE rowid NOT IN
+                        (SELECT rowid FROM minsh_access_history ORDER BY rowid DESC LIMIT 500)""")
+            return JSONResponse(channel.update.snapshot(), headers=HEADERS)
 
         output = {"ok": True}
         async with owners.transaction() as db:

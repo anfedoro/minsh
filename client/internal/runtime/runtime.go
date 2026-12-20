@@ -178,7 +178,11 @@ func (c *Client) Run(ctx context.Context, output io.Writer) error {
 			output = os.Stderr
 		}
 	}
-	return c.runShell(ctx, dialer, creds.ConnectorID, output)
+	next, err := c.runShell(ctx, dialer, creds.ConnectorID, output)
+	if next != nil {
+		return next.Activate()
+	}
+	return err
 }
 
 type outputSink struct {

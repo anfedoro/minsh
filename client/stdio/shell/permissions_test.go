@@ -77,7 +77,7 @@ func TestToolPermissionMatrix(t *testing.T) {
 				}
 				lines := []string{call}
 				if key.want != "allow" {
-					lines = append(lines, "nohup "+call, `echo '{"query":"test"}' | `+tool+` | jq '.results'`)
+					lines = append(lines, "echo first; "+call+"; echo last", "nohup "+call, `echo '{"query":"test"}' | `+tool+` | jq '.results'`)
 				} else {
 					wantCalls++
 				}

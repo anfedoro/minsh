@@ -14,6 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"minsh/client/internal/service"
 	"minsh/client/internal/tunnel"
+	"minsh/client/internal/update"
+	build "minsh/client/internal/version"
 	"minsh/client/stdio/shell"
 )
 
@@ -24,12 +26,12 @@ var ErrTunnelCredentialsRejected = errors.New("tunnel credentials rejected; chec
 const permissionVersion = 2
 
 type shellRequest struct {
-	Type, ID, Caller, Command, Tag string
-	Elicitation, Accepted          bool
-	Challenge                      string
-	Rules                          map[string]string
-	Permissions                    int
-	Timeout                        int `json:"timeout_seconds"`
+	Type, ID, Caller, Command, Tag, Target string
+	Elicitation, Accepted                  bool
+	Challenge                              string
+	Rules                                  map[string]string
+	Permissions                            int
+	Timeout                                int `json:"timeout_seconds"`
 }
 
 func (m shellRequest) valid() bool {
@@ -41,11 +43,11 @@ func (m shellRequest) valid() bool {
 
 // The engine outlives individual connections. A reconnect always gets a fresh
 // connection context, while accepted nohup jobs run under their own context.
-func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string, out io.Writer) error {
+func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string, out io.Writer) (*update.Plan, error) {
 	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(c.Config.Mux.Endpoint+"\x00"+deviceID)))
 	engine, err := shell.Open(c.Paths, scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		if engine != nil {
@@ -53,7 +55,7 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 		}
 	}()
 	if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
-		return errors.New("configuration changed before connecting")
+		return nil, errors.New("configuration changed before connecting")
 	}
 	report := service.NewReporter(c.Paths.StateDir, c.Paths.ConfigPath, c.Config.Device.Name, c.Config.Mux.Endpoint)
 	defer report.Close()
@@ -70,13 +72,13 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 				fmt.Fprintln(out, "MINSH configuration unavailable; waiting for a valid policy")
 				select {
 				case <-ctx.Done():
-					return nil
+					return nil, nil
 				case <-time.After(2 * time.Second):
 					continue
 				}
 			}
 			if !engine.MatchesEndpoint(c.Config.Mux.Endpoint) {
-				return errors.New("endpoint changed; restart and verify enrollment")
+				return nil, errors.New("endpoint changed; restart and verify enrollment")
 			}
 			pause = time.Second
 		}
@@ -85,7 +87,11 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 		stop()
 		if err == nil {
 			started := time.Now()
-			err = c.connected(ctx, conn, engine, out, report)
+			var control maintenance
+			err = c.connected(ctx, conn, engine, out, report, &control)
+			if control.plan != nil {
+				return control.plan, nil
+			}
 			if time.Since(started) > 30*time.Second {
 				pause = time.Second
 			}
@@ -95,10 +101,10 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 		var closeErr *tunnel.WebSocketCloseError
 		if errors.As(err, &closeErr) && closeErr.Code == 4001 {
 			fmt.Fprintln(out, "MINSH connection replaced by another client")
-			return nil
+			return nil, nil
 		}
 		if errors.As(err, &auth) || errors.As(err, &closeErr) && (closeErr.Code == 4003 || closeErr.Code == 4401) {
-			return ErrTunnelCredentialsRejected
+			return nil, ErrTunnelCredentialsRejected
 		}
 		if ctx.Err() != nil {
 			break
@@ -107,15 +113,15 @@ func (c *Client) runShell(ctx context.Context, d tunnel.Dialer, deviceID string,
 		fmt.Fprintln(out, "MINSH disconnected; retrying")
 		select {
 		case <-ctx.Done():
-			return nil
+			return nil, nil
 		case <-time.After(pause):
 		}
 		pause = min(30*time.Second, pause*2)
 	}
-	return nil
+	return nil, nil
 }
 
-func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *shell.Engine, out io.Writer, report *service.Reporter) error {
+func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *shell.Engine, out io.Writer, report *service.Reporter, control *maintenance) error {
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
 	defer func() { cancel(); conn.Close(); wg.Wait() }()
@@ -129,7 +135,12 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		return conn.Write(deadline, body)
 	}
 	version := engine.TreeVersion()
-	if err := send(map[string]any{"v": 3, "type": "hello", "permissions": permissionVersion, "elicitation": true, "inventory": engine.Inventory(), "version": version, "device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description}}); err != nil {
+	if err := send(map[string]any{
+		"v": 3, "type": "hello", "version": version, "inventory": engine.Inventory(),
+		"permissions": permissionVersion, "elicitation": true,
+		"client": map[string]any{"version": build.Current(), "updates": 1},
+		"device": map[string]string{"name": c.Config.Device.Name, "description": c.Config.Device.Description},
+	}); err != nil {
 		return err
 	}
 	timeout, stop := context.WithTimeout(ctx, 15*time.Second)
@@ -139,18 +150,23 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		return err
 	}
 	var welcome struct {
-		Type, Host  string
-		Permissions int
+		Type, Host           string
+		Permissions, Updates int
 	}
 	if json.Unmarshal(b, &welcome) != nil || welcome.Type != "ready" || !engine.SetHost(welcome.Host) {
 		return errors.New("invalid host assignment")
 	}
-	if welcome.Permissions != permissionVersion {
+	maintenanceOnly := welcome.Permissions != permissionVersion
+	if maintenanceOnly && welcome.Updates != 1 {
 		fmt.Fprintln(out, "Incompatible permissions protocol. Update the MINSH server first.")
 		return errors.New("incompatible permissions protocol")
 	}
 	report.Ready(welcome.Host)
-	fmt.Fprintln(out, "Connected to MINSH; shell ready")
+	if maintenanceOnly {
+		fmt.Fprintln(out, "Incompatible permissions protocol. Connected for client updates only.")
+	} else {
+		fmt.Fprintln(out, "Connected to MINSH; shell ready")
+	}
 	// Coalesce change notifications. Never rely on delivery for authorization.
 	var versionMu sync.Mutex
 	notify := func() error {
@@ -199,6 +215,27 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		if len(b) > 512<<10 || json.Unmarshal(b, &msg) != nil {
 			return errors.New("unexpected router frame")
 		}
+		if msg.Type == "client_update" && msg.ID != "" {
+			if !control.active.Load() && !control.installing.Load() &&
+				(msg.Target == "" || len(slots) == 0 && !engine.HasActiveJobs()) {
+				control.active.Store(true)
+				control.installing.Store(msg.Target != "")
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					control.start(ctx, c.Paths, msg, send, cancel)
+				}()
+			} else if err := send(map[string]any{"type": "client_update_result", "id": msg.ID, "status": "busy"}); err != nil {
+				return err
+			}
+			continue
+		}
+		if maintenanceOnly {
+			if err := send(map[string]any{"type": "busy", "id": msg.ID}); err != nil {
+				return err
+			}
+			continue
+		}
 		if msg.Type == "decision" {
 			if ch, ok := waiting.LoadAndDelete(msg.Challenge); ok {
 				ch.(chan shellRequest) <- msg
@@ -207,6 +244,12 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		}
 		if !msg.valid() {
 			return errors.New("unexpected router frame")
+		}
+		if control.installing.Load() {
+			if err := send(map[string]any{"type": "busy", "id": msg.ID}); err != nil {
+				return err
+			}
+			continue
 		}
 		select {
 		case slots <- struct{}{}:

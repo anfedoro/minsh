@@ -48,6 +48,72 @@ async def state(client):
 
 
 @pytest.mark.asyncio
+async def test_root_navigation_preserves_mcp_transport(tmp_path):
+    async with console(str(tmp_path / "db")) as (client, _):
+        html = {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+        response = await client.get("/", headers={**html, "Sec-Fetch-Mode": "navigate"})
+        assert response.status_code == 303
+        assert response.headers["location"] == "/admin"
+        assert response.headers["cache-control"] == "no-store"
+        assert (await client.get("/", headers=html)).status_code == 303
+        for path, target in [("/device", "hosts"), ("/account/api-keys", "keys")]:
+            assert (await client.get(path)).headers["location"] == "/admin?section=" + target
+        for url, method, headers in [
+            ("/mcp", "GET", html),
+            ("/", "POST", html),
+            ("/", "DELETE", html),
+            ("/", "GET", {}),
+            ("/", "GET", {"Accept": "text/html;q=0"}),
+            ("/", "GET", {"Accept": "text/html,text/event-stream"}),
+            ("/", "GET", {**html, "Sec-Fetch-Mode": "cors"}),
+            ("/", "GET", {**html, "Authorization": "Bearer retired"}),
+            ("/", "GET", {**html, "Mcp-Session-Id": "test"}),
+            ("/", "GET", {**html, "Mcp-Protocol-Version": "2025-11-25"}),
+        ]:
+            response = await client.request(method, url, headers=headers)
+            assert response.status_code == 401
+            assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.asyncio
+async def test_console_dashboard_scoped_utc_window(tmp_path):
+    path = str(tmp_path / "db")
+    devices = DeviceStore(path)
+    async with console(path) as (client, owners):
+        page = await client.get("/admin")
+        for section in ("overview", "map", "hosts", "keys", "security", "guide"):
+            assert f'data-section="{section}"' in page.text
+        for asset in ("console.js", "app.js", "style.css"):
+            response = await client.get("/admin/" + asset)
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert await state(client) == {"mode": "locked"}
+        await setup(client, path)
+        assert (await state(client))["daily"] == {}
+        invite, _ = await create_new_enrollment(devices)
+        await approve(client, invite.user_code)
+        host, _ = await devices.issue_access_token(invite.device_code)
+        async with owners.transaction() as db:
+            for offset, target, outcome, calls in [
+                (0, host.connector_id, "success", 3),
+                (-6, host.connector_id, "success", 2),
+                (-6, host.connector_id, "denied", 1),
+                (-7, host.connector_id, "error", 9),
+                (1, host.connector_id, "error", 4),
+                (0, "unrelated", "success", 12),
+            ]:
+                await db.execute("INSERT INTO minsh_counts VALUES(date('now',?),?,?,?)",
+                                 (f"{offset} days", target, outcome, calls))
+        data = await state(client)
+        assert data["endpoint"] == ORIGIN + "/mcp"
+        assert data["hosts"][0]["online"] is False
+        assert data["hosts"][0]["usage"] == {"success": 5, "denied": 1}
+        assert len(data["daily"]) == 2
+        assert data["daily"][data["today"]] == {"success": 3}
+        await post(client, "logout")
+        assert await state(client) == {"mode": "login"}
+
+
+@pytest.mark.asyncio
 async def test_first_owner_atomic_single_use_and_restart(tmp_path):
     path = str(tmp_path / "db")
     async with console(path) as (client, store):
@@ -410,6 +476,8 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
         await approve(client, invite.user_code)
         host, _ = await devices.issue_access_token(invite.device_code)
         target = host.connector_id
+        page = await client.get("/admin?section=keys")
+        assert 'data-section="keys">API &amp; Permissions</button>' in page.text
         missing = await post(client, "create-key", label="Reader", hosts=[target], rules={})
         assert missing.status_code == 400
         assert (await state(client))["keys"] == []
@@ -424,6 +492,9 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
 
         previous = await grant()
         assert previous[1] == "{}"
+        # The editor must distinguish a saved deny-all selection from Full
+        # access, where the host is absent from the rules map.
+        assert (await state(client))["keys"][0]["rules"] == {target: {}}
         for limits in [{"unknown": {}}, {target: None}, {target: {"a/../b": "l"}},
                        {target: {"docs": "w"}}, {target: {"docs": "x"}},
                        {target: {"docs": "ask"}}, {target: {"svc.mcp/bin": "ask"}},

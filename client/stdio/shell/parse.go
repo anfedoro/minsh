@@ -38,21 +38,49 @@ type command struct {
 }
 
 // Tokenize only the MINSH grammar. Quoted data never becomes syntax again.
-func lex(line string) ([][]string, error) {
+func lex(line string) ([][][]string, error) {
 	if len(line) > 65536 || !utf8.ValidString(line) || strings.ContainsAny(line, "\x00\r\n") {
 		return nil, syntax
 	}
+	var commands [][][]string
 	stages := [][]string{nil}
 	var word strings.Builder
 	var quote rune
-	escaped, active := false, false
+	escaped, active, quoted := false, false, false
+	help, endOptions := false, false
 	flush := func() {
 		if active {
 			i := len(stages) - 1
-			stages[i] = append(stages[i], word.String())
+			arg := word.String()
+			if i == 0 && len(stages[i]) > 0 && !quoted && !endOptions {
+				help = help || arg == "--help"
+				endOptions = arg == "--"
+			}
+			stages[i] = append(stages[i], arg)
+			quoted = false
 			word.Reset()
 			active = false
 		}
+	}
+	finish := func() error {
+		if len(stages[len(stages)-1]) == 0 {
+			return syntax
+		}
+		if len(commands) >= 16 {
+			return limit
+		}
+		name := stages[0][0]
+		if help && name != "help" && (name != "nohup" || len(stages[0]) == 2) && (topics[name] != "" || strings.HasPrefix(name, "/")) {
+			last := stages[0][len(stages[0])-1]
+			stages[0] = []string{name, "--help"}
+			if last == "--json" {
+				stages[0] = append(stages[0], last)
+			}
+		}
+		commands = append(commands, stages)
+		stages = [][]string{nil}
+		help, endOptions = false, false
+		return nil
 	}
 	for _, r := range line {
 		switch {
@@ -60,6 +88,7 @@ func lex(line string) ([][]string, error) {
 			word.WriteRune(r)
 			escaped = false
 		case r == '\\' && quote != '\'':
+			quoted = true
 			escaped = true
 			active = true
 		case quote != 0:
@@ -69,6 +98,7 @@ func lex(line string) ([][]string, error) {
 				word.WriteRune(r)
 			}
 		case r == '\'' || r == '"':
+			quoted = true
 			quote = r
 			active = true
 		case r == ' ' || r == '\t':
@@ -79,7 +109,12 @@ func lex(line string) ([][]string, error) {
 				return nil, syntax
 			}
 			stages = append(stages, nil)
-		case strings.ContainsRune(";&<>`$()", r):
+		case r == ';':
+			flush()
+			if err := finish(); err != nil {
+				return nil, err
+			}
+		case strings.ContainsRune("&<>`$()", r):
 			return nil, fmt.Errorf("unquoted special character '%c'. Enclose literal patterns in single quotes", r)
 		case unicode.IsControl(r):
 			return nil, syntax
@@ -92,18 +127,27 @@ func lex(line string) ([][]string, error) {
 	if escaped || quote != 0 {
 		return nil, errors.New("unfinished quote or escape. Check matching quotes")
 	}
-	if len(stages[len(stages)-1]) == 0 {
-		return nil, syntax
+	if len(commands) == 0 || len(stages) > 1 || len(stages[0]) > 0 {
+		if err := finish(); err != nil {
+			return nil, err
+		}
 	}
-	return stages, nil
+	return commands, nil
 }
 
 func parse(line string) (command, error) {
-	var c command
-	stages, err := lex(line)
+	commands, err := lex(line)
 	if err != nil {
-		return c, err
+		return command{}, err
 	}
+	if len(commands) != 1 {
+		return command{}, syntax
+	}
+	return parseStages(commands[0])
+}
+
+func parseStages(stages [][]string) (command, error) {
+	var c command
 	topic, err := helpTopic(stages)
 	if err != nil {
 		return c, err
@@ -117,6 +161,9 @@ func parse(line string) (command, error) {
 		if len(stages[0]) == 0 {
 			return c, syntax
 		}
+	}
+	if stages[0][0] == "echo" && len(stages) == 1 && !c.background {
+		return command{op: "echo", target: strings.Join(stages[0][1:], " ")}, nil
 	}
 	if stages[0][0] == "echo" {
 		if len(stages) < 2 || len(stages[0]) != 2 {

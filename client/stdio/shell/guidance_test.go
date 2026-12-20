@@ -134,3 +134,58 @@ func TestPageRange(t *testing.T) {
 		t.Fatal(pages, err)
 	}
 }
+
+func TestAgentCommands(t *testing.T) {
+	p, dir, counter := fixture(t)
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	const tool = "/demo.host/sample.mcp/bin/search"
+	if err := os.WriteFile(dir+"/lines", []byte("MCP.one\nmcpXone\nТест\n--help\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(line string) *result {
+		t.Helper()
+		r := e.Execute(t.Context(), "a", line)
+		if r.IsError {
+			t.Fatal(line, show(r))
+		}
+		return r
+	}
+	for line, want := range map[string]string{
+		"cat /demo.host/docs/lines | grep -i mcp | wc -l":                   "2",
+		"cat /demo.host/docs/lines | grep -i 'mcp.one'":                     "MCP.one",
+		"cat /demo.host/docs/lines | grep -Ei '^тест$'":                     "Тест",
+		"cat /demo.host/docs/lines | grep -i -E 'mcp.one' | wc -l":          "2",
+		"cat /demo.host/docs/missing --help":                                topics["cat"],
+		"grep -E /demo.host/docs 'Execute\\(|runShell|shell\\.Open' --help": topics["grep"],
+		"echo 'a;b'": "a;b",
+		"echo a\\;b": "a;b",
+	} {
+		if got := run(line).Content[0].(*mcp.TextContent).Text; got != want {
+			t.Errorf("%s: %q", line, got)
+		}
+	}
+	if !strings.Contains(show(run("grep /demo.host/docs/lines '--help'")), ":4:--help") {
+		t.Fatal("quoted help treated as an option")
+	}
+	if !strings.Contains(show(run(tool+" --query abc --help")), "--query") {
+		t.Fatal("missing tool help")
+	}
+	line, asJSON := outputMode("cat /demo.host/AGENTS.md; echo ---; cat /demo.host/sample.mcp/AGENTS.md; echo ---; ls /demo.host/sample.mcp/bin --json")
+	r := run(line)
+	if !asJSON || len(r.Content) != 5 || r.Content[1].(*mcp.TextContent).Text != "---" || len(publicResult(r, true).StructuredContent.(object)["results"].([]any)) != 5 {
+		t.Fatal(show(r))
+	}
+	for _, cmd := range []string{"echo a;;echo b", ";echo b", "echo a;echo 'bad", strings.Repeat("echo x;", 17), "cat /demo.host/docs/.env; " + tool + " --query x", tool + " --query x | grep -i"} {
+		if !e.Execute(t.Context(), "a", cmd).IsError {
+			t.Fatal(cmd)
+		}
+	}
+	if _, err := os.Stat(counter); !os.IsNotExist(err) {
+		t.Fatal("unexpected provider call")
+	}
+	run(tool + " --query 'a;b' | grep -i RESULTS")
+}

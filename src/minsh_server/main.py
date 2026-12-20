@@ -29,6 +29,7 @@ from minsh_server.config import Settings, load_environment
 from minsh_server.database import database_lock, restore
 from minsh_server.device_crypto import decode_bytes, key_id_for_public_key
 from minsh_server.elicitation import ChatTransport
+from minsh_server.events import Journal
 from minsh_server.enrollment import AuthorizationWaiter
 from minsh_server.lifecycle import DaemonError, get_paths, start_detached, stop
 from minsh_server.limits import EnrollmentRateLimiter, RequestSizeLimit
@@ -136,6 +137,7 @@ def create_app(
     waiter = authorization_waiter or AuthorizationWaiter()
     active_websockets: dict[str, _ActiveTunnelConnection] = {}
     router = Router(minsh_keys, settings, active_websockets)
+    router.journal = Journal(owners)
     mcp_server = create_gateway(settings, router)
     interactive = create_gateway(settings, router, interactive=True)
     mcp_app = ChatTransport(mcp_server, interactive, router)
@@ -157,7 +159,10 @@ def create_app(
     async def mcp_principal_provider(request: Request):
         """Authenticate MCP requests with a MINSH-issued API key."""
         token = _bearer_token(request) or ""
-        return await minsh_keys.authenticate(token)
+        principal = await minsh_keys.authenticate(token)
+        if token and not principal:
+            router.journal.reject()
+        return principal
 
     async def tunnel_from_request(request: Request, tunnel_id: str):
         token = _bearer_token(request)
@@ -249,7 +254,7 @@ def create_app(
             },
         )
         try:
-            async with mcp_server.session_manager.run(), interactive.session_manager.run():
+            async with router.journal.running(), mcp_server.session_manager.run(), interactive.session_manager.run():
                 try:
                     yield
                 finally:
@@ -614,7 +619,7 @@ def create_app(
                     )
             await router.serve(
                 websocket, tunnel, metadata, version,
-                inventory=hello.get("inventory"),
+                inventory=hello.get("inventory"), client=hello.get("client"),
                 permissions=permissions,
                 elicitation=permissions == 2 and hello.get("elicitation") is True,
             )

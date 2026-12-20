@@ -71,6 +71,7 @@ client/internal/registry/registry_test.go
 client/internal/runtime/runtime.go
 client/internal/runtime/runtime_test.go
 client/internal/runtime/shell.go
+client/internal/runtime/shell_update.go
 client/internal/service/service.go
 client/internal/service/service_darwin.go
 client/internal/service/service_linux.go
@@ -92,6 +93,11 @@ client/internal/tunnel/tunnel.go
 client/internal/tunnel/tunnel_test.go
 client/internal/tunnel/websocket.go
 client/internal/tunnel/websocket_test.go
+client/internal/update/install_test.go
+client/internal/update/install_unix.go
+client/internal/update/install_windows.go
+client/internal/update/update.go
+client/internal/update/update_test.go
 client/internal/v2/bundle.go
 client/internal/v2/models.go
 client/internal/v2/protocol.go
@@ -234,6 +240,8 @@ src/minsh_server/auth/admin.py
 src/minsh_server/auth/owner.py
 src/minsh_server/auth/passkeys.py
 src/minsh_server/auth/web/app.js
+src/minsh_server/auth/web/console.js
+src/minsh_server/auth/web/events.js
 src/minsh_server/auth/web/index.html
 src/minsh_server/auth/web/style.css
 src/minsh_server/config.py
@@ -241,6 +249,7 @@ src/minsh_server/database.py
 src/minsh_server/device_crypto.py
 src/minsh_server/elicitation.py
 src/minsh_server/enrollment.py
+src/minsh_server/events.py
 src/minsh_server/lifecycle.py
 src/minsh_server/limits.py
 src/minsh_server/main.py
@@ -248,6 +257,7 @@ src/minsh_server/models.py
 src/minsh_server/router.py
 src/minsh_server/shell_help.json
 src/minsh_server/storage.py
+src/minsh_server/updates.py
 tests/__init__.py
 tests/agent_compare.py
 tests/agent_fixture.py
@@ -269,9 +279,11 @@ tests/test_device_enrollment_v2.py
 tests/test_device_store.py
 tests/test_distribution.py
 tests/test_enrollment.py
+tests/test_events.py
 tests/test_hardening.py
 tests/test_inventory.py
 tests/test_lifecycle_contract.py
+tests/test_minsh_verify.py
 tests/test_mux_call_result.py
 tests/test_openwebui_export.py
 tests/test_public_install.py
@@ -285,8 +297,11 @@ tests/test_server.py
 tests/test_server_package.py
 tests/test_systemd.py
 tests/test_transport.py
+tests/test_updates.py
 tests/test_upgrade_check.py
 tests/test_upstream_streaming.py
 tests/test_websocket.py
 tests/tls_pilot.py
+tools/minsh-verify/README.md
+tools/minsh-verify/verify.py
 uv.lock

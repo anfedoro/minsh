@@ -125,6 +125,9 @@ func (e *Engine) current() bool {
 type operation = func(context.Context) (*result, error)
 
 func (e *Engine) prepare(ctx context.Context, who string, c command) (operation, error) {
+	if c.op == "echo" {
+		return func(context.Context) (*result, error) { return text(c.target, nil), nil }, nil
+	}
 	if c.op == "help" {
 		return func(context.Context) (*result, error) { return text(topics[c.target], nil), nil }, nil
 	}
@@ -297,12 +300,54 @@ func (e *Engine) Execute(ctx context.Context, who, line string) *result {
 	default:
 		return failure(limit)
 	}
-	c, err := parse(line)
+	pipelines, err := lex(line)
 	if err != nil {
 		return failure(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	commands := make([]command, len(pipelines))
+	for i, stages := range pipelines {
+		commands[i], err = parseStages(stages)
+		if err != nil {
+			return failure(err)
+		}
+	}
+	if len(commands) == 1 {
+		return e.execute(ctx, who, commands[0])
+	}
+	// A stateless approval retry must never replay earlier operations.
+	ctx = WithConfirmation(ctx, nil)
+	var combined result
+	var items []any
+	for i, c := range commands {
+		if ctx.Err() != nil || !e.current() {
+			return failure(changed)
+		}
+		r := e.execute(ctx, who, c)
+		if r.IsError {
+			combined.IsError = true
+			combined.Content = append(combined.Content, &mcp.TextContent{Text: fmt.Sprintf("Command %d failed. Sequence stopped.", i+1)})
+		}
+		combined.Content = append(combined.Content, publicResult(r, false).Content...)
+		if !combined.IsError {
+			items = append(items, publicResult(r, true).StructuredContent)
+		}
+		if !bounded(&combined) {
+			return failure(limit)
+		}
+		if combined.IsError {
+			return &combined
+		}
+	}
+	combined.StructuredContent = object{"results": items}
+	if !bounded(&combined) {
+		return failure(limit)
+	}
+	return &combined
+}
+
+func (e *Engine) execute(ctx context.Context, who string, c command) *result {
 	op, err := e.prepare(ctx, who, c)
 	if err != nil {
 		return failure(err)

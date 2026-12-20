@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import secrets
+import sqlite3
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -19,6 +20,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from .auth import current_principal
 from .models import DeviceMetadata
 from .storage import ApiKeyStore
+from .updates import ClientUpdate
 
 # The SDK declares Settings before FastMCP. Resolve the lifespan annotation
 # once after import, before Pydantic reads the first gateway's settings.
@@ -84,19 +86,42 @@ def root_line(entry: dict, long: bool) -> str:
     return line
 
 
-def stages(line: str) -> list[list[str]]:
+def commands(line: str) -> list[tuple[str, list[list[str]]]]:
+    """Retain the original bytes for each host. Never reparse unquoted data."""
     if not line or len(line.encode()) > 65536 or any(c in line for c in "\0\r\n"):
         raise ValueError
     parts: list[list[str]] = [[]]
     word: list[str] = []
     quote = ""
-    escape = active = False
-    for ch in line:
+    escape = active = quoted = False
+    start = 0
+    result = []
+    help_flag = end_options = False
+
+    def finish(end):
+        nonlocal parts, start, help_flag, end_options
+        if not parts[-1]:
+            raise CommandError("Empty command or pipeline stage")
+        if len(result) >= 16:
+            raise CommandError("Use at most 16 commands per request")
+        name = parts[0][0]
+        if (help_flag and name != "help" and (name != "nohup" or len(parts[0]) == 2)
+                and (name in TOPICS or name.startswith("/"))):
+            suffix = ["--json"] if parts[0][-1] == "--json" else []
+            parts[0] = [name, "--help", *suffix]
+        result.append((line[start:end].lstrip(" \t"), parts))
+        parts = [[]]
+        start = end + 1
+        help_flag = end_options = False
+
+    for pos, ch in enumerate(line + " "):
+        if pos == len(line) and (escape or quote):
+            raise CommandError("unfinished quote or escape. Check matching quotes")
         if escape:
             word.append(ch)
             escape = False
         elif ch == "\\" and quote != "'":
-            escape = active = True
+            quoted = escape = active = True
         elif quote:
             if ch == quote:
                 quote = ""
@@ -104,17 +129,24 @@ def stages(line: str) -> list[list[str]]:
                 word.append(ch)
         elif ch in "'\"":
             quote = ch
-            active = True
-        elif ch in " \t|":
+            quoted = active = True
+        elif ch in " \t|;":
             if active:
-                parts[-1].append("".join(word))
+                arg = "".join(word)
+                if len(parts) == 1 and parts[0] and not quoted and not end_options:
+                    help_flag |= arg == "--help"
+                    end_options = arg == "--"
+                parts[-1].append(arg)
+                quoted = False
                 word.clear()
                 active = False
-            if ch == "|":
+            if ch == ";":
+                finish(pos)
+            elif ch == "|":
                 if not parts[-1] or len(parts) >= 16:
                     raise ValueError
                 parts.append([])
-        elif ch in ";&<>`$()":
+        elif ch in "&<>`$()":
             raise CommandError(
                 f"unquoted special character {ch!r}. Enclose literal patterns in single quotes"
             )
@@ -123,13 +155,16 @@ def stages(line: str) -> list[list[str]]:
         else:
             word.append(ch)
             active = True
-    if quote or escape:
-        raise CommandError("unfinished quote or escape. Check matching quotes")
-    if active:
-        parts[-1].append("".join(word))
-    if not parts[-1]:
-        raise ValueError
-    return parts
+    if not result or len(parts) > 1 or parts[0]:
+        finish(len(line))
+    return result
+
+
+def stages(line: str) -> list[list[str]]:
+    parsed = commands(line)
+    if len(parsed) != 1:
+        raise CommandError("Expected one pipeline")
+    return parsed[0][1]
 
 
 def command_flags(op: list[str]) -> tuple[str, list[str]]:
@@ -158,18 +193,30 @@ def command_flags(op: list[str]) -> tuple[str, list[str]]:
     return flags, op[pos:]
 
 
-def route(line: str) -> str:
+def route(line: str, event=None) -> str:
     pipeline = stages(line)
     if help_topic(pipeline):
+        if event is not None:
+            event["action"] = "help"
         return "/"
     first = pipeline[0]
     op = first[1:] if first[0] == "nohup" else first
+    if first[0] == "echo" and len(pipeline) == 1:
+        if event is not None:
+            event["action"] = "echo"
+        return "/"
     if op[:1] == ["echo"]:
         if len(op) != 2 or len(pipeline) < 2:
             raise ValueError
         op = pipeline[1]
     if not op:
         raise ValueError
+    if event is not None:
+        # Only fixed verbs cross the monitoring boundary. Never echo a user-supplied path.
+        event["action"] = op[0] if op[0] in (
+            "ls", "tree", "grep", "cat", "find", "kill", "diff", "sed", "head", "tail", "wc"
+        ) else "tool"
+        event["background"] = first[0] == "nohup"
     if op[0] in ("ls", "tree", "grep", "cat"):
         _, args = command_flags(op)
         if op[0] == "grep" and len(args) > 2 and args[2] not in ("--limit", "--cursor", "--depth", "-limit", "-cursor", "-depth"):
@@ -273,11 +320,12 @@ class Channel:
     pending: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
+    update: ClientUpdate = field(default_factory=ClientUpdate)
 
     def retire(self):
         for future in self.pending.values():
             if not future.done():
-                future.set_result((fail("Connection lost; outcome unknown"), "", None))
+                future.set_result(None)
 
 
 class Router:
@@ -286,6 +334,7 @@ class Router:
         self.channels: dict[str, Channel] = {}
         self.active = active
         self.settings = settings
+        self.journal = None
 
     def current(self, row):
         tid = row["tunnel_id"]
@@ -300,7 +349,7 @@ class Router:
             return link
         return None
 
-    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, permissions=0, inventory=None, elicitation=False):
+    async def serve(self, ws, tunnel, metadata: DeviceMetadata, version: str = "", *, permissions=0, inventory=None, elicitation=False, client=None):
         tid = tunnel.id
         if (
             not metadata.name.isprintable()
@@ -316,7 +365,7 @@ class Router:
         channel = Channel(
             ws, tunnel.credential_generation, version,
             permissions=permissions, inventory=console_inventory(inventory),
-            elicitation=elicitation,
+            elicitation=elicitation, update=ClientUpdate(client),
         )
         active = self.active.get(tid)
         if not active or active.websocket is not ws:
@@ -328,9 +377,13 @@ class Router:
         try:
             async with channel.sending:
                 ready = {"type": "ready", "host": alias}
+                if channel.update.status != "legacy":
+                    ready["updates"] = 1
                 if permissions == 2:
                     ready["permissions"] = permissions
                 await ws.send_json(ready)
+                if self.journal:
+                    self.journal.connection(tunnel.connector_id, "connected")
             while self.channels.get(tid) is channel:
                 message = await ws.receive_json()
                 if not isinstance(message, dict):
@@ -345,6 +398,9 @@ class Router:
                     continue
                 if not isinstance(message.get("id"), str):
                     break
+                if message.get("type") == "client_update_result":
+                    channel.update.receive(message)
+                    continue
                 future = channel.pending.get(message["id"])
                 if future is None or future.done():
                     continue
@@ -373,41 +429,100 @@ class Router:
         finally:
             if self.channels.get(tid) is channel:
                 del self.channels[tid]
+                if self.journal:
+                    self.journal.connection(tunnel.connector_id, "disconnected")
             channel.retire()
 
     async def invoke(self, command, confirm=None):
+        if ";" not in command:
+            return await self._single(command, confirm)
+        try:
+            parsed = commands(command)
+        except ValueError:
+            # Keep malformed requests in the regular error journal.
+            return await self._single(command, confirm)
+        if len(parsed) == 1:
+            return await self._single(parsed[0][0], confirm)
+
+        # Each operation gets fresh grant checks, its own request ID and audit
+        # event. A one-shot approval cannot cover or replay a sequence.
+        for line, _ in parsed:
+            try:
+                route(line)
+            except ValueError:
+                return await self._single(line, None)
+        blocks, items = [], []
+        deadline = monotonic() + (self.settings.request_execution_timeout_seconds or 130)
+        for index, (line, _) in enumerate(parsed, 1):
+            try:
+                async with asyncio.timeout(deadline - monotonic()):
+                    result = await self._single(line, None)
+            except TimeoutError:
+                result = fail("Sequence timed out. Check the last operation before retrying.")
+            if result.isError:
+                blocks.append(TextContent(type="text", text=f"Command {index} failed. Sequence stopped."))
+            blocks.extend(public_result(result, False).content)
+            if not result.isError:
+                items.append(public_result(result, True).structuredContent)
+            combined = CallToolResult(content=blocks, isError=result.isError,
+                                      structuredContent=None if result.isError else {"results": items})
+            if len(combined.model_dump_json().encode()) > 8 << 20:
+                return fail("operation limit exceeded")
+            if result.isError:
+                break
+        return combined
+
+    async def _single(self, command, confirm):
         started = monotonic()
         token = secrets.token_hex(16)
         category = "internal_error"
+        principal = current_principal()
+        event = {"id": sha256(token.encode()).hexdigest()[:32], "key": principal.key_id,
+                 "action": "minsh", "sent": False, "returned": False}
         try:
-            result, category = await self._invoke(command, token, confirm)
+            result, category = await self._invoke(command, token, event, confirm)
             return result
         except asyncio.CancelledError:
             category = "cancelled"
             raise
         finally:
+            duration = round((monotonic() - started) * 1000, 3)
+            if self.journal:
+                outcome = category if category in ("success", "denied") else "error"
+                event.update(reason=category, outcome=outcome, duration=duration)
+                self.journal.publish(principal.id, event, "finished")
             # Correlate with a frame without logging its raw ID or caller data.
             LOGGER.info(
                 "minsh_request",
                 extra={
-                    "request_id": sha256(token.encode()).hexdigest()[:32],
+                    "request_id": event["id"],
                     "category": category,
-                    "duration_ms": round((monotonic() - started) * 1000, 3),
+                    "duration_ms": duration,
                 },
             )
 
-    async def _invoke(self, command, token: str, confirm=None) -> tuple[CallToolResult, str]:
+    async def _metric(self, operation):
+        try:
+            return await operation
+        except sqlite3.Error:
+            if self.journal:
+                self.journal.gaps = True
+            LOGGER.warning("Host count unavailable")
+
+    async def _invoke(self, command, token: str, event, confirm=None) -> tuple[CallToolResult, str]:
         principal = current_principal()
         if not principal.key_id:
             return fail(), "denied"
         try:
-            host = route(command)
+            host = route(command, event)
         except CommandError as exc:
             return fail(str(exc)), "invalid_command"
         except ValueError:
             return fail(
                 "Invalid command or host path. Run help or ls / for absolute paths"
             ), "invalid_command"
+        if self.journal:
+            self.journal.publish(principal.id, event, "received")
         routes = await self.keys.routes(principal)
         if host == "/":
             pipeline = stages(command)
@@ -417,6 +532,10 @@ class Router:
                     content=[TextContent(type="text", text=TOPICS[topic])]
                 ), "success"
             op = pipeline[0]
+            if op[0] == "echo":
+                return CallToolResult(
+                    content=[TextContent(type="text", text=" ".join(op[1:]))]
+                ), "success"
             if op[0] == "cat":
                 return CallToolResult(
                     content=[TextContent(type="text", text=GUIDE)]
@@ -455,18 +574,20 @@ class Router:
             ), "success"
         row = routes.get(host)
         if row is None:
-            await self.keys.count_denied(principal, host)
+            event["host"] = await self._metric(self.keys.count_denied(principal, host))
             return fail(), "denied"
+        event["host"] = row["connector_id"]
         channel = self.current(row)
         if not channel:
-            await self.keys.count(row["connector_id"], "error")
+            await self._metric(self.keys.count(row["connector_id"], "error"))
             return fail("Host offline"), "offline"
         if (
-            len(channel.pending) >= min(16, self.settings.max_device_in_flight)
+            channel.update.snapshot()["status"] in ("installing", "restarting")
+            or len(channel.pending) >= min(16, self.settings.max_device_in_flight)
             or sum(len(c.pending) for c in self.channels.values())
             >= self.settings.max_in_flight_commands
         ):
-            await self.keys.count(row["connector_id"], "error")
+            await self._metric(self.keys.count(row["connector_id"], "error"))
             return fail("Host busy"), "busy"
         # Only an explicit SQL NULL is Full access. Missing policy data must
         # never promote a restricted request to a host-wide grant.
@@ -526,12 +647,35 @@ class Router:
                             "tag": cached[0] if cached else "",
                         }
                     )
+                event["sent"] = True
+                if self.journal:
+                    self.journal.publish(principal.id, event, "sent")
                 if prompt is not None:
                     await asyncio.wait((future, prompt), return_when=asyncio.FIRST_COMPLETED)
                     if not future.done():
-                        await self._confirm(channel, principal, row, host, caller, token,
-                                            prompt.result(), future, confirm)
-                result, tag, service = await future
+                        if self.journal:
+                            self.journal.publish(principal.id, event, "asking")
+                        event["approval"] = await self._confirm(
+                            channel, principal, row, host, caller, token, prompt.result(), future, confirm
+                        )
+                reply = await future
+                if reply is None:
+                    return fail("Connection lost; outcome unknown"), "interrupted"
+                result, tag, service = reply
+                event["returned"] = True
+                if service:
+                    event["service"] = service
+                    if event["action"] == "tool":
+                        pipeline = stages(command)
+                        first = pipeline[0]
+                        if first[0] == "nohup":
+                            first = first[1:]
+                        target = pipeline[1][0] if first[0] == "echo" else first[0]
+                        for item in (channel.inventory or {}).get("resources", []):
+                            if (item["kind"] == "tool" and item["path"].startswith(service + "/bin/")
+                                    and target == "/" + host + "/" + item["path"]):
+                                event["tool"] = item["path"].split("/")[-1]
+                                break
                 if (await self.keys.routes(principal)).get(host) != row or self.current(
                     row
                 ) is not channel:
@@ -559,14 +703,16 @@ class Router:
                     channel.metadata.pop(key, None)
                 outcome = "error" if result.isError else "success"
                 return result, "host_error" if result.isError else "success"
-        except TimeoutError, RuntimeError, OSError:
+        except TimeoutError:
+            return fail("Request interrupted; outcome unknown"), "timeout"
+        except RuntimeError, OSError:
             return fail("Request interrupted; outcome unknown"), "interrupted"
         finally:
             channel.pending.pop(token, None)
             channel.prompts.pop(token, None)
-            await self.keys.count(row["connector_id"], outcome)
+            await self._metric(self.keys.count(row["connector_id"], outcome))
             if service:
-                await self.keys.count_service(row["connector_id"], service, outcome)
+                await self._metric(self.keys.count_service(row["connector_id"], service, outcome))
 
     async def _confirm(self, channel, principal, row, host, caller, token, msg, future, confirm):
         """Relay one decision to the host that still owns the validated call.
@@ -591,10 +737,11 @@ class Router:
             await asyncio.wait((dialog, future), timeout=FORM_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
             if future.done():
                 reason = "interrupted"
-                return
+                return reason
             if dialog.done() and not dialog.cancelled():
                 granted = dialog.exception() is None and dialog.result() is True
-                reason = "accepted" if granted else "declined"
+                if dialog.exception() is None and dialog.result() is not None:
+                    reason = "accepted" if granted else "declined"
             else:
                 reason = "timeout"
             async with channel.sending:
@@ -609,13 +756,14 @@ class Router:
             dialog.cancel()
             LOGGER.info("minsh_approval", extra={"category": reason, "request_id": sha256(token.encode()).hexdigest()[:32]})
             await asyncio.gather(dialog, return_exceptions=True)
+        return reason
 
 
 def output_mode(command: str) -> tuple[str, bool]:
     raw = command.rstrip(" \t")
     if raw.endswith((" --json", "\t--json")):
         try:
-            last = stages(command)[-1]
+            last = commands(command)[-1][1][-1]
         except ValueError:
             return command, False
         if len(last) > 1 and last[-1] == "--json":
@@ -694,7 +842,7 @@ def create_gateway(settings, router, *, interactive=False):
             params = session.client_params
             caps = params.capabilities.elicitation if params else None
             if caps is None or (caps.form is None and caps.url is not None):
-                return False
+                return None
             response = await session.elicit_form(message, FORM, ctx.request_context.request_id)
             return accepted(response.model_dump(exclude_none=True))
 

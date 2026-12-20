@@ -243,7 +243,7 @@ To rehearse verification with a local tag and its downloaded assets,
 without Docker or registry credentials, run
 
 ```sh
-python3.14 -m deploy.publish_server v0.2.0 --check dist/download
+python3.14 -m deploy.publish_server v0.3.0 --check dist/download
 ```
 
 GitHub Actions loads the signed Linux amd64 image and pushes it using
@@ -257,8 +257,44 @@ On the first publication, open **Packages → minsh-server → Package settings*
 on GitHub and change visibility to **Public** for anonymous pulls. Confirm
 the version tag works without credentials before advertising it. To retry
 or publish a previously signed release, use **Actions → Publish MINSH Server
-→ Run workflow** on `main` and enter its server tag, for example `v0.2.0`.
+→ Run workflow** on `main` and enter its server tag, for example `v0.3.0`.
 The workflow leaves the original release assets intact.
+
+## MINSH Verify
+
+[MINSH Verify](../tools/minsh-verify/README.md) runs one prompt against a
+Chat Completions model with tool calling. The agent discovers MCP tools,
+runs the model's calls in order and returns their results to the model.
+It accepts text and structured results. Use a test profile or a restricted
+key. Allowed operations run immediately. The agent grants no approvals.
+
+From the repository root, set `MODEL` to the model ID. The default model
+endpoint is `http://127.0.0.1:8000/v1`. Override it with `--base` or
+`MODEL_BASE` and set `MODEL_API_KEY` if required. The script declares its
+own dependencies for `uv`.
+
+Run the local client directly with a separate test profile and state directory.
+This path works without a MINSH server.
+
+```sh
+uv run tools/minsh-verify/verify.py --stdio 'minsh --config /path/to/test.toml --state-dir /path/to/test-state stdio' --prompt 'Use MINSH to list available hosts.'
+```
+
+To include the gateway, set `MCP_TOKEN` to a test API key and point the agent
+at your local server. The server must accept the requested host and port.
+
+```sh
+uv run tools/minsh-verify/verify.py --mcp http://localhost:3600/mcp --file prompt.txt
+uv run tools/minsh-verify/verify.py --report tools/minsh-verify/runs/*.jsonl
+```
+
+Each run starts a new conversation. The final answer goes to stdout.
+The JSONL log records tool names, time, response sizes, errors and model
+usage. Cached input is part of total input. A completed run does not
+establish answer quality. Compare the answer with the expected result.
+The default log directory is `runs/` beside the script. Keep `--trace`
+logs private because they include raw tool arguments and results.
+The report also accepts Open WebUI chat exports and counts all branches.
 
 ## Optional agent comparison
 
@@ -308,7 +344,7 @@ Missing or inconsistent cache counters are reported as unknown.
 
 ## Standalone clients
 
-The [client download](https://github.com/anfedoro/minsh/releases/tag/client-v0.2.0)
+The [client download](https://github.com/anfedoro/minsh/releases/tag/client-v0.3.0)
 contains the cross-platform installer, six binaries and a separate signed
 manifest. Keep these files outside the matching server distribution.
 The short commands in the README trust the installer from the project's
@@ -319,7 +355,7 @@ and `SHA256SUMS.sig` to an empty directory.
 
 ```sh
 ssh-keygen -Y verify -f "$HOME/.config/minsh-release/allowed_signers" \
-  -I minsh -n minsh-clients-0.2.0 -s SHA256SUMS.sig < SHA256SUMS
+  -I minsh -n minsh-clients-0.3.0 -s SHA256SUMS.sig < SHA256SUMS
 grep '  install$' SHA256SUMS | sha256sum -c -
 ```
 
@@ -330,23 +366,23 @@ Stop if either check fails. Run `sh ./install --stage` on Linux or macOS,
 or `& ([scriptblock]::Create((Get-Content -Raw .\install))) --stage` in
 PowerShell to download without enrollment. Omit `--stage` for a new host.
 
-To reproduce client 0.2.0, run the following in a current checkout on
+To reproduce client 0.3.0, run the following in a current checkout on
 Linux with Python 3.14 and Go 1.27.1. The repository must contain the
 client release commit. Use a fresh output directory.
 
 ```sh
 set -eu
-commit=$(git rev-parse --verify "client-v0.2.0^{commit}")
+commit=$(git rev-parse --verify "client-v0.3.0^{commit}")
 mkdir -p dist
 mkdir dist/client-src
 git archive "$commit" | tar -xf - -C dist/client-src
 python3.14 - <<'PYTHON'
 from pathlib import Path
 from deploy.build import source_archive
-source_archive(Path("dist/client-src").resolve(), Path("dist/minsh-client-0.2.0.tar.gz"))
+source_archive(Path("dist/client-src").resolve(), Path("dist/minsh-client-0.3.0.tar.gz"))
 PYTHON
-python3.14 -m deploy.build_clients dist/minsh-client-0.2.0.tar.gz dist/clients \
-  --version 0.2.0 --commit "$commit"
+python3.14 -m deploy.build_clients dist/minsh-client-0.3.0.tar.gz dist/clients \
+  --version 0.3.0 --commit "$commit"
 ```
 
 The builder compares the complete archive with the Git tree, builds six
@@ -360,3 +396,24 @@ For a new client release, review the installer and manifest, then sign
 separately, keep the server release marked Latest and copy the verified
 installer to `install` on main. The [installer workflow](../.github/workflows/install.yml)
 tests each target with a local profile and no enrollment.
+
+### Keep older clients updatable
+
+The owner console uses the existing authenticated host connection. Preserve
+the v3 handshake and `client.updates = 1` independently of MCP permissions.
+The client can accept maintenance alone when the server acknowledges
+`updates = 1` without agreeing on a permissions version. Preserve the
+`client_update` request with an empty target for checks and the exact
+confirmed version for installation, and the matching `client_update_result`.
+Keep this path exclusive to owner sessions.
+
+Publish signed client assets before changing the single `base=` line of
+`install` on main. Clients read this line as data, then verify the signed
+manifest using the embedded release key. Keep the GitHub location, asset
+names and signature namespace stable. Plan a trust transition before rotating
+the signing key. Keep `--version` and `--config FILE --state-dir DIR config
+validate` compatible with older clients. On Windows the new binary must
+also support `--resume-updated-service`.
+
+From `client/`, use `MINSH_TEST_UPDATE_CHANNEL=1 go test -count=1 ./internal/update`
+to check the public version and signed manifest without installing a release.

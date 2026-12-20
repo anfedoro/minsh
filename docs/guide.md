@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH server and client **0.2.0**.
+This guide covers MINSH server and client **0.3.0**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
 
@@ -48,7 +48,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.2.0/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.0/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -262,7 +262,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.2.0 server distribution includes a separate offline installer
+The 0.3.0 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -279,7 +279,7 @@ and allowed MCP tools. Pressing Enter at the final prompt cancels setup
 without writing your configuration. Confirm with `y` to save.
 Review the eight-digit code and host name under
 **Hosts** in the owner console and approve the connection. Assign this
-host to a chat key under **API keys**.
+host to a chat key under **API & Permissions**.
 
 The client runs in the foreground. Stop it with Ctrl-C before switching
 to automatic startup with `~/.local/bin/minsh service install` and
@@ -328,6 +328,33 @@ identify every secret. Never share credentials, the server database,
 admin console files or directories with private keys.
 
 ### Update or remove a packaged client
+
+**From the owner console**
+
+Under **Hosts**, choose **Check for updates** beside an online client.
+The client checks the public client release on GitHub. If a newer stable
+build is available, choose **Update to VERSION** and confirm the host and
+version. No intermediate releases are required if the new build accepts
+your profile. The client refuses to interrupt active calls or background
+jobs. During installation, new calls report that the host is busy.
+
+The host verifies the signed checksums, checks the downloaded binary and
+validates your existing profile. It keeps the old binary alongside the new
+one as `minsh.previous-VERSION` (with `.exe` on Windows). The console
+confirms the update when the host reconnects with the requested version.
+If it does not reconnect, check `minsh --version` and `minsh service status`
+on that host before retrying. To roll back, stop the client and restore
+the versioned backup under its original name.
+
+Choose **Manual update** for a client that predates remote updates, a
+development build, a Windows detached process, or an installation that the
+client cannot replace. For an older client, install a release with remote
+update support once. If verification fails, check the
+[signed client release](maintainers.md#signed-distributions) independently
+before proceeding. Set `MINSH_DISABLE_REMOTE_UPDATE=1` in the client process
+environment and restart it to disable remote checks and updates.
+
+**Manual installation**
 
 Wait for background jobs to finish. Stop the foreground process or run
 `minsh service stop` if you installed a service. Keep the same OS account,
@@ -529,7 +556,7 @@ the tunnel credentials, the client exits with status 77 and the managed
 Linux unit stops retrying. Check `minsh service status` and the configured
 endpoint. To reconnect a revoked host, run `minsh login`, approve the
 new code in **Hosts**, then run `minsh service start`. Assign the host
-again to the intended keys in **API keys**. Previously issued job paths
+again to the intended keys in **API & Permissions**. Previously issued job paths
 and listing cursors stay invalid.
 
 By default, `doctor` checks the executable for each external MCP mount
@@ -540,6 +567,44 @@ It never calls a tool. Provider startup can have side effects, so use
 this option only with trusted commands that support a second instance.
 
 ## Connect a chat
+
+### Owner console
+
+Open the server address in your browser and sign in with a passkey.
+Choose System, Light or Dark in the header. The menu button switches
+between icons and labels on desktop and opens the menu on mobile.
+
+- **Overview** counts completed MINSH calls over seven UTC dates, including
+  today's calls, root discovery and server denials. An Ask continuation
+  completes the original call. Failed bearer checks count separately.
+  Choose **Host requests** for daily host totals including those recorded
+  before the upgrade. These overlap with MCP calls and are never added to
+  them. Hover or focus a day for its breakdown. Select a day in **MCP calls**
+  or **Protocol** to inspect matching events. A dash marks a date before
+  recording began.
+- **Protocol** tracks discovery, initialization, tool listing, pings and
+  server-observed protocol errors separately from tool execution. A response
+  sent by MINSH does not confirm that the chat app accepted it.
+- **Events** lists the latest 5,000 calls, protocol events and connection changes for those
+  dates, hourly totals for rejected bearer credentials and up to 50 recent
+  access changes. Missing credentials do not count as rejected keys.
+  Hourly totals expire after seven UTC dates and daily totals after 30.
+  A client error without an explicit decision remains an error. Expand a
+  call to see its duration, Ask outcome if available and current permissions.
+- **Access map** shows the hosts assigned to a selected key. Select a host
+  to inspect its local catalog and the key's rules. A listed resource can
+  still be restricted. **Edit access** opens the key's permission editor.
+  Lines show assignments. Moving dots show the observed stages of live
+  requests. Timing is illustrative. A service name appears only when the
+  host reports a catalog match. Expand **Request log** to follow up to 60
+  requests for the selected key, including protocol exchanges handled
+  entirely by the server. Each pair shares a request ID. The log
+  shows action types and results without command arguments, file paths or
+  response content. A background request only reports its submission.
+  Pause stops viewing the stream. Resume joins live traffic and flags the gap.
+- Overview and the map refresh their snapshots every 30 seconds while
+  visible. The map receives live activity through a separate owner-only
+  event stream. Use **Refresh** to reload Events or check a snapshot immediately.
 
 ### Inspect a host
 
@@ -559,9 +624,13 @@ the last 50 events without raw keys or command arguments.
 
 ### Choose what a key can use
 
-Create a named key for each integration in **API keys**. To edit an existing
+Create a named key for each integration in **API & Permissions**. To edit an existing
 key, expand it under **Active keys**. Check a host and choose its access.
 
+- Switching an existing grant from **Full access** to **Custom access**
+  copies the host's current folder permissions and tool settings into the
+  editor. Tools without a reported local setting start at **Deny**.
+  Review the selection and choose **Save access** to apply it.
 - **Custom access** starts with no permissions on a newly selected host.
   Grant specific folder operations or individual tools. For text search,
   select List, Read and Search. Add a path such as `workspace/reports`
@@ -586,15 +655,16 @@ Choose **Save access** to apply edits. A change to a host's permissions
 starts a new job history for that key on that host. Uncheck a host to
 remove access. A key with no hosts has no host access.
 
-Copy the secret at creation. Configure Streamable HTTP at `/` or `/mcp`
-using `Authorization: Bearer <key>`. An integration requiring OAuth
+Copy the secret at creation. Configure Streamable HTTP at `/mcp`
+using `Authorization: Bearer <key>`. Existing MCP connections to `/` still work.
+Opening the root in a browser redirects to `/admin`. An integration requiring OAuth
 cannot connect directly. **Revoke key** disables the key everywhere.
 Revoking a host closes its tunnel and requires new enrollment. Use
 **Delete** on a revoked host to remove its entry from the list.
 
 ### Confirm an Ask call in the chat
 
-Use a separate key for each chat app. Under **API keys**, expand the key,
+Use a separate key for each chat app. Under **API & Permissions**, expand the key,
 select the host, enable **Trust this app to confirm Ask calls** and save.
 The switch starts off, including for existing keys with Full access.
 Enable it only for a client you trust to show the form to a person.
@@ -780,7 +850,21 @@ traversal order. The limits are 16 MiB per file,
 64 MiB per search page and 10,000 entries per walk page. Mount exclusions
 apply independently of Git ignore files.
 
-Input supplied via `echo` is one JSON object. The first
+Separate up to 16 independent commands with `;`. Each runs in order with
+its own access checks. The first error stops the sequence. Earlier operations
+are not rolled back. Run tools that need confirmation separately. A final
+`--json` returns the ordered `results` array for text commands. Quoted and
+escaped semicolons are literal, including the `\;` in `find -exec`.
+Use standalone `echo` for labels. Unquoted `--help` also works after arguments.
+
+```text
+cat /devhost.host/AGENTS.md; echo ---; ls /devhost.host/codebase.mcp/bin
+ls /devhost.host/projects | grep -i 'mcp'
+ls /devhost.host/projects | grep -Ei 'mcp|shell'
+cat /devhost.host/projects/README.md --help
+```
+
+Input supplied via `echo` to a pipeline is one JSON object. The first
 operation determines the host. Output filters run on that host. Supported
 filters include `grep`, `sort`, `uniq`, `wc`, `sed`, `head`, `tail` and a
 limited `jq` for field paths, array iteration and zero-based array indexes.
@@ -830,7 +914,7 @@ older client, the server blocks that key on the entire host until the
 client is updated. Other hosts and keys are unaffected.
 
 For 0.1.x, upgrade the server first, then [update each client](#update-or-remove-a-packaged-client).
-Existing active host grants keep **Full access**. Review them under **API keys**.
+Existing active host grants keep **Full access**. Review them under **API & Permissions**.
 Older clients cannot show their resource tree or serve requests with custom
 rules. After both sides are updated, choose **Custom access** to restrict
 a grant. For integrations that read MCP structured content, append `--json`

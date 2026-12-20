@@ -20,6 +20,7 @@ import (
 	"minsh/client/internal/prompt"
 	"minsh/client/internal/runtime"
 	"minsh/client/internal/service"
+	"minsh/client/internal/update"
 	"minsh/client/internal/version"
 	"minsh/client/internal/winservice"
 	"minsh/client/stdio/shell"
@@ -219,6 +220,12 @@ var licenses string
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "--resume-updated-service":
+			if err := update.ResumeService(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "--version":
 			fmt.Println("minsh", version.Identity())
 			return

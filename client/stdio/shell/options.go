@@ -24,6 +24,16 @@ type options struct {
 	cursor                     string
 }
 
+func searchExpression(pattern string, regex, ignoreCase bool) (*regexp.Regexp, error) {
+	if ignoreCase {
+		if !regex {
+			pattern = regexp.QuoteMeta(pattern)
+		}
+		pattern = "(?i)" + pattern
+	}
+	return grepExpression(pattern)
+}
+
 // A short counted repetition can expand to a large matching program.
 // Check both limits before keeping a compiled expression in a queued job.
 func grepExpression(pattern string) (*regexp.Regexp, error) {
@@ -242,14 +252,7 @@ func settings(c command) (options, error) {
 	}
 	if c.regex || c.op == "grep" && strings.Contains(c.flags, "i") {
 		var err error
-		expr := o.pattern
-		if strings.Contains(c.flags, "i") {
-			if !c.regex {
-				expr = regexp.QuoteMeta(expr)
-			}
-			expr = "(?i)" + expr
-		}
-		o.expression, err = grepExpression(expr)
+		o.expression, err = searchExpression(o.pattern, c.regex, strings.Contains(c.flags, "i"))
 		if err != nil {
 			return o, err
 		}

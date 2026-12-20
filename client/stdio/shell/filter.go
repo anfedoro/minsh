@@ -102,15 +102,12 @@ func compileFilters(stages [][]string) ([]filter, error) {
 	filters := make([]filter, len(stages))
 	for i, args := range stages {
 		filters[i].args = args
-		if len(args) >= 2 && args[0] == "grep" && args[1] == "-E" {
-			if len(args) != 3 {
-				return nil, fmt.Errorf("filter %d: grep -E expects one quoted expression. Run help grep", i+1)
-			}
-			re, err := grepExpression(args[2])
+		if args[0] == "grep" {
+			expr, pattern, err := grepFilter(args[1:])
 			if err != nil {
 				return nil, fmt.Errorf("filter %d: %w", i+1, err)
 			}
-			filters[i].expression = re
+			filters[i] = filter{args: []string{"grep", pattern}, expression: expr}
 		} else if !validFilter(args) {
 			return nil, fmt.Errorf("filter %d: %w", i+1, syntax)
 		}
@@ -118,10 +115,33 @@ func compileFilters(stages [][]string) ([]filter, error) {
 	return filters, nil
 }
 
+func grepFilter(args []string) (*regexp.Regexp, string, error) {
+	usage := errors.New("grep [-iE] expects one quoted expression. Run help grep")
+	flags := ""
+	for len(args) > 0 {
+		arg := args[0]
+		if arg == "--" {
+			args = args[1:]
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' || strings.Trim(arg[1:], "Ei") != "" {
+			break
+		}
+		flags += arg[1:]
+		args = args[1:]
+	}
+	if len(args) != 1 || args[0] == "" {
+		return nil, "", usage
+	}
+	if flags == "" {
+		return nil, args[0], nil
+	}
+	re, err := searchExpression(args[0], strings.Contains(flags, "E"), strings.Contains(flags, "i"))
+	return re, args[0], err
+}
+
 func validFilter(f []string) bool {
 	switch f[0] {
-	case "grep":
-		return len(f) == 2 && f[1] != ""
 	case "head", "tail":
 		_, ok := lineCount(f)
 		return ok
@@ -420,8 +440,9 @@ func pipeline(r *result, filters []filter) (*result, error) {
 func outputMode(line string) (string, bool) {
 	raw := strings.TrimRight(line, " \t")
 	if strings.HasSuffix(raw, " --json") || strings.HasSuffix(raw, "\t--json") {
-		parts, err := lex(line)
+		commands, err := lex(line)
 		if err == nil {
+			parts := commands[len(commands)-1]
 			last := parts[len(parts)-1]
 			if len(last) > 1 && last[len(last)-1] == "--json" {
 				return strings.TrimRight(strings.TrimSuffix(raw, "--json"), " \t"), true

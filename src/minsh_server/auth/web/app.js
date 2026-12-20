@@ -5,7 +5,7 @@ let link = location.hash.slice(1);
 if (link) history.replaceState(null, "", location.pathname + location.search);
 let review;
 let backup;
-let section = new URLSearchParams(location.search).get("section") || "hosts";
+let section = new URLSearchParams(location.search).get("section") || "overview";
 
 function notice(message = "", error = false) {
   $("notice").textContent = message;
@@ -83,16 +83,22 @@ function clearBackup() {
 }
 
 function select(name) {
-  section = ["hosts", "keys", "security"].includes(name) ? name : "hosts";
+  section = ["overview", "map", "events", "hosts", "keys", "security", "guide"].includes(name) ? name : "overview";
+  closeTip();
   clearKey();
   clearReview();
   clearBackup();
   for (const tab of document.querySelectorAll("nav button")) {
     const active = tab.dataset.section === section;
     $(tab.dataset.section).hidden = !active;
-    if (active) tab.setAttribute("aria-current", "page");
+    if (active) {
+      tab.setAttribute("aria-current", "page");
+      tab.closest("details").open = true;
+      $("page-title").textContent = tab.textContent;
+    }
     else tab.removeAttribute("aria-current");
   }
+  ownerConsole.selected(section);
 }
 
 function element(tag, text, className) {
@@ -158,7 +164,7 @@ window.addEventListener("scroll", closeTip);
 
 for (const [id, message] of Object.entries({
   "endpoint-label": "Paste this URL into your chat’s Streamable HTTP settings. Use a separate API key as its bearer token.",
-  "pair-label": "Use the code from minsh login. Review the host name before authorizing it. A new host needs a separate assignment under API keys.",
+  "pair-label": "Use the code from minsh login. Review the host name before authorizing it. Assign the new host under API & Permissions.",
   "hosts-label": "Offline hosts keep their assignments. Revoke disconnects a host and removes access for all keys. Delete removes its registration and usage history.",
   "keys-label": "Open a key to edit each host. Save access applies changes. Changing a host’s permissions starts a new job history for that key. Revoking a key disables it everywhere.",
   "backup-label": "First confirm with an existing passkey. Then register the new device or security key in the second prompt.",
@@ -214,13 +220,149 @@ function resourceGroup(resource, children, groupName) {
   return group;
 }
 
+function manualUpdate(platform) {
+  const panel = element("details", "", "manual-update");
+  panel.append(element("summary", "Manual update"),
+    element("small", "On this host, run minsh --version first. If it already shows the expected version, restart the client and refresh Hosts."),
+    element("small", "If signature or checksum verification failed, stop and verify the release independently before using the installer."),
+    element("small", "For a standard installation, wait for jobs to finish, back up your profile and stop the client (minsh service stop or Ctrl+C). Use the same account and install directory."));
+  const url = "https://raw.githubusercontent.com/anfedoro/minsh/main/install";
+  if (platform !== "windows") {
+    panel.append(element("small", "Linux / macOS"), element("code",
+      'script=$(curl -fsSL ' + url + ') && sh -c "$script" install --update'));
+  }
+  if (!platform || platform === "windows") {
+    panel.append(element("small", "Windows PowerShell"), element("code",
+      "& ([scriptblock]::Create((Invoke-RestMethod " + url + "))) --update"));
+  }
+  panel.append(element("small", "Check minsh --version and minsh config validate. For a Linux service, repeat minsh service install. Start with minsh service start or minsh run, then refresh Hosts."));
+  const guide = element("a", "Custom profiles, offline installation and rollback ↗");
+  guide.href = "https://github.com/anfedoro/minsh/blob/main/docs/guide.md#update-or-remove-a-packaged-client";
+  guide.target = "_blank";
+  guide.rel = "noopener noreferrer";
+  panel.append(guide);
+  return panel;
+}
+
+const updateErrors = {
+  busy: "Host busy. Wait for calls and background jobs to finish.",
+  disabled: "Remote updates are disabled on this host.",
+  network: "The host could not retrieve the release information from GitHub.",
+  channel: "The published client version could not be read.",
+  signature: "Release verification failed. Check the trusted release before proceeding.",
+  changed: "The release changed. Check for updates again.",
+  platform: "No compatible client was verified for this platform.",
+  backup: "A backup for this version exists. Review it before retrying.",
+  download: "The download failed. Check connectivity and free space on the host.",
+  checksum: "The download did not match the signed checksum. Installation stopped.",
+  config: "The new client could not validate the current profile.",
+  install: "This installation could not be replaced. Check its location and permissions.",
+  invalid: "Unexpected response from this client.",
+  timeout: "The operation timed out. Refresh Hosts to verify the installed version.",
+  disconnected: "Connection lost. Refresh Hosts to check the installed version."
+};
+
+function hostControls(host) {
+  const group = document.createDocumentFragment();
+  const bar = element("div", "", "client-update");
+  const label = element("span", "");
+  const check = element("button", "Check for updates", "quiet");
+  const apply = element("button", "");
+  const note = element("small", "");
+  note.setAttribute("role", "status");
+  const manual = manualUpdate(host.inventory?.os);
+  bar.append(label, check, apply);
+  group.append(bar, note, manual, inventoryPanel(host));
+  let client = host.client || {status: host.online ? "legacy" : "offline"};
+  let expected = ["installing", "restarting"].includes(client.status) ? client.target : "";
+  let deadline = Date.now() + 240000;
+  let reconnectUntil = 0;
+
+  function fail(message) {
+    note.textContent = message;
+    note.classList.add("update-error");
+    manual.open = true;
+    apply.hidden = true;
+    check.hidden = !host.online || client.status === "legacy";
+    check.disabled = false;
+  }
+
+  function show() {
+    const {status, version, target} = client;
+    const pending = ["checking", "installing", "restarting"].includes(status);
+    label.textContent = version ? "Client " + version : "Client version unknown";
+    check.hidden = ["offline", "legacy"].includes(status);
+    check.disabled = pending;
+    apply.hidden = status !== "available";
+    apply.textContent = "Update to " + target;
+    note.classList.remove("update-error");
+    if (updateErrors[status]) return fail(updateErrors[status]);
+    note.textContent = ({
+      offline: "Reconnect the host and refresh to check for updates.",
+      legacy: "Install a client with remote update support once to enable checks here.",
+      checking: "Checking the signed client release…",
+      installing: "Downloading and verifying " + target + " on the host…",
+      restarting: "Waiting for the host to reconnect with " + target + "…",
+      current: version === target ? "Up to date." : "This client is newer than the public release (" + target + ").",
+      development: "Development build. Review the public release (" + target + ") manually.",
+      updated: "Updated and reconnected."
+    })[status] || "";
+    if (pending) setTimeout(poll, 1500);
+  }
+
+  async function poll() {
+    if (!bar.isConnected) return;
+    try {
+      const result = await api("client-status", {id: host.id});
+      if (expected && result.version === expected && result.status === "idle") {
+        client = {...result, status: "updated"};
+        expected = "";
+      } else if (expected && ["offline", "restarting"].includes(result.status)) {
+        reconnectUntil ||= Date.now() + 45000;
+        if (Date.now() >= reconnectUntil) return fail("The host has not confirmed the new version. Refresh Hosts before retrying.");
+        client = {...client, status: "restarting", target: expected};
+      } else if (result.status === "idle" || result.status === "offline") {
+        return fail(updateErrors.disconnected);
+      } else {
+        client = result;
+      }
+      if (Date.now() >= deadline && ["checking", "installing"].includes(client.status)) return fail(updateErrors.timeout);
+      show();
+    } catch (error) {
+      fail(error.message);
+    }
+  }
+
+  async function request(target) {
+    expected = target;
+    deadline = Date.now() + 240000;
+    reconnectUntil = 0;
+    manual.open = false;
+    apply.hidden = true;
+    check.disabled = true;
+    try {
+      client = await api(target ? "update-client" : "check-client", {id: host.id, version: target});
+      show();
+    } catch (error) {
+      fail(error.message);
+    }
+  }
+  check.onclick = () => request("");
+  apply.onclick = () => {
+    if (confirm("Update " + (host.alias || host.name) + " from " + client.version + " to " + client.target +
+        "? The client will keep a backup and briefly disconnect. Wait for jobs to finish first.")) request(client.target);
+  };
+  show();
+  return group;
+}
+
 function inventoryPanel(host) {
   const panel = element("details", "", "inventory");
   const inventory = host.inventory;
   panel.append(element("summary", inventory ? "Resources · " + inventory.os + "/" + inventory.arch : "Resources"));
   if (!inventory || inventory.truncated) {
     panel.append(element("small", inventory ? "Inventory exceeds the display limit." :
-      host.runtime === "ACTIVE" ? "Online, but no resource list was reported. Update the MINSH client and refresh." :
+      host.online ? "Online, but no resource list was reported. Update the MINSH client and refresh." :
       "Connect this host and refresh to see its resources."));
   } else {
     if (!inventory.resources.length) panel.append(element("small", "No resources shared."));
@@ -288,6 +430,21 @@ function toolEditor(row, path, local, saved) {
   row.append(element("small", "Local " + modeLabel(local)), label, effective,
     hint("Tool permissions", "The stricter rule wins. Deny hides the tool. Ask requires confirmation for each call. Allow permits calls only if the host allows them too."));
   return () => select.value === "allow" ? "x" : select.value === "ask" ? "ask" : null;
+}
+
+// Only an existing Full grant starts from the host's current permissions.
+// An empty saved Custom grant deliberately denies everything.
+function customDefaults(host) {
+  const rules = Object.create(null);
+  for (const item of host.inventory.resources) {
+    if (item.kind === "filesystem") {
+      rules[item.path] = item.mode;
+    } else if (item.kind === "tool" && host.tool_modes) {
+      if (item.local_mode === "allow") rules[item.path] = "x";
+      if (item.local_mode === "ask") rules[item.path] = "ask";
+    }
+  }
+  return rules;
 }
 
 function resourceEditor(parent, host, saved) {
@@ -381,7 +538,7 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
     const box = check(group, name, granted);
     box.name = "hosts";
     box.value = host.id;
-    box.parentElement.append(element("small", host.runtime === "ACTIVE" ? "Online" : "Offline"));
+    box.parentElement.append(element("small", host.online ? "Online" : "Offline"));
     const body = element("div", "");
     const modes = element("div", "", "modes");
     modes.setAttribute("role", "radiogroup");
@@ -397,7 +554,8 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
       return input;
     }
     const full = mode("Full access", wasFull, "Use every resource allowed by the local client, including future additions. Saving Full access replaces custom rules. Local restrictions always apply.");
-    mode("Custom access", !wasFull, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
+    const custom = mode("Custom access", !wasFull, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
+    custom.disabled = wasFull && (!host.scoped || !host.inventory || host.inventory.truncated);
     const editor = element("div", "");
     const note = element("small", "");
     const forms = element("div", "", "form-trust");
@@ -408,14 +566,23 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
     const sync = () => {
       body.hidden = !box.checked;
       editor.hidden = full.checked;
-      note.textContent = full.checked
-        ? "Saving replaces custom rules for this key. Local limits still apply to current and future resources."
-        : "New tools default to Deny. Changes apply when you save.";
+      if (custom.disabled) {
+        note.textContent = "Custom access needs a complete resource list. Connect or update the host and refresh.";
+      } else if (full.checked) {
+        note.textContent = wasFull
+          ? "Choose Custom access to edit permissions for this key."
+          : "Saving replaces custom rules for this key. Local limits still apply to current and future resources.";
+      } else {
+        note.textContent = wasFull
+          ? "Starting from current host permissions. Tools with unknown permissions default to Deny. Review before saving."
+          : "New tools default to Deny. Changes apply when you save.";
+      }
       warning.textContent = !trust.checked ? "Ask calls are blocked for this key on this host."
         : !host.elicitation ? "Ask requires a connected host with confirmation support."
         : "Ask requires a one-time confirmation in the chat. The app must support MCP forms.";
       if (box.checked && !editor.hidden && !read) {
-        read = resourceEditor(editor, host, key.rules?.[host.id] || {});
+        const initial = wasFull ? customDefaults(host) : key.rules?.[host.id] || {};
+        read = resourceEditor(editor, host, initial);
       }
     };
     box.addEventListener("change", sync);
@@ -552,6 +719,7 @@ async function load(expanded) {
   const ready = state.mode === "admin" && !link;
   $("logout").hidden = $("dashboard").hidden = !ready;
   $("gate").hidden = ready;
+  ownerConsole.update(ready ? state : null);
   if (!ready) {
     const locked = !link && state.mode === "locked";
     $("title").textContent = link ? "Set up owner access" : locked ? "Console locked" : "Welcome back";
@@ -565,12 +733,12 @@ async function load(expanded) {
   }
   $("endpoint").textContent = state.endpoint;
   list("host-list", state.hosts, "No hosts connected yet.", host => [
-    host.alias || host.name, (host.status !== "ACTIVE" ? "Revoked" : host.runtime === "ACTIVE" ? "Online" : "Offline") + " · " + host.id +
+    host.alias || host.name, (host.status !== "ACTIVE" ? "Revoked" : host.online ? "Online" : "Offline") + " · " + host.id +
       " · Last 7 days: " + (host.usage.success || 0) + " succeeded, " + (host.usage.denied || 0) +
       " denied, " + (host.usage.error || 0) + " failed",
     host.status === "REVOKED" ? "Delete" : host.status === "ACTIVE" && "Revoke",
     () => changeAccess(host.status === "REVOKED" ? "delete-host" : "revoke-host", host.id),
-    host.status === "ACTIVE" && inventoryPanel(host)
+    host.status === "ACTIVE" && hostControls(host)
   ]);
   list("history", state.history || [], "No changes yet.", item => [
     item.action.replaceAll("-", " "), [new Date(item.created).toLocaleString(), item.target, item.host].filter(Boolean).join(" · ")
@@ -589,9 +757,11 @@ async function load(expanded) {
   select(section);
 }
 
+ownerConsole.init();
 bind($("login"), form => passkey(link ? "setup" : "login", {label: form.elements.label.value}));
 bind($("logout"), async () => {
   await api("logout", {});
+  activity.clear();
   location.replace("/admin");
 });
 bind($("backup"), async form => {
@@ -631,13 +801,16 @@ bind($("save-backup"), async () => {
     $("cancel-backup").disabled = false;
   }
 });
-for (const tab of document.querySelectorAll("nav button")) {
-  bind(tab, () => {
-    history.replaceState(null, "", "?section=" + tab.dataset.section);
-    select(tab.dataset.section);
-  });
+async function navigate(name, expanded) {
+  history.replaceState(null, "", "?section=" + name);
+  select(name);
+  window.scrollTo(0, 0);
+  if (expanded || ownerConsole.needsRefresh(name)) await load(expanded);
 }
-bind($("refresh"), load);
+for (const tab of document.querySelectorAll("nav button")) {
+  bind(tab, () => navigate(tab.dataset.section));
+}
+bind($("refresh"), () => load());
 bind($("pair"), async form => {
   const code = form.elements.code.value;
   review = {...await api("preview", {code}), code};

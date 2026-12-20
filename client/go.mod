@@ -5,10 +5,12 @@ go 1.26.5
 require (
 	github.com/BurntSushi/toml v1.5.0
 	github.com/google/jsonschema-go v0.4.3
+	github.com/hiddeco/sshsig v0.6.0
 	github.com/klippa-app/go-pdfium v1.21.5
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	github.com/tetratelabs/wazero v1.12.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/sys v0.50.0
 )
 
 require (

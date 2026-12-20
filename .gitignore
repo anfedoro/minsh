@@ -24,3 +24,8 @@ wheels/
 ._*
 .pytest_cache/
 .ruff_cache/
+
+# MINSH Verify logs and local inputs
+/tools/minsh-verify/runs/
+/tools/minsh-verify/*.jsonl
+/tools/minsh-verify/chat-export-*.json

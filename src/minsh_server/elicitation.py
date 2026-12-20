@@ -5,6 +5,7 @@ import json
 import secrets
 from dataclasses import dataclass
 from hashlib import sha256
+from time import monotonic
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
@@ -17,6 +18,22 @@ from .router import FORM, accepted, fail, output_mode, public_result
 
 VERSION = "2026-07-28"
 META = "io.modelcontextprotocol/"
+SERVICE_METHODS = ("server/discover", "initialize", "notifications/initialized", "tools/list", "ping")
+
+
+def rpc_error(chunk):
+    """Read only the envelope of a complete JSON or SDK SSE message, never its error text."""
+    if len(chunk) > 65536 or b'"error"' not in chunk:
+        return False
+    for data in ([chunk] if chunk.lstrip().startswith(b"{") else
+                 [line[5:] for line in chunk.splitlines() if line.startswith(b"data:")]):
+        try:
+            packet = json.loads(data)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(packet, dict) and "error" in packet and "result" not in packet:
+            return True
+    return False
 
 
 def supports_form(caps):
@@ -57,34 +74,70 @@ class ChatTransport:
         request = Request(scope, receive)
         session = "mcp-session-id" in request.headers
         modern = request.headers.get("mcp-protocol-version") == VERSION
-        if modern and (session or request.method != "POST"):
-            return await Response(status_code=400)(scope, receive, send)
-        if request.method == "POST" and not session:
-            # RequestSizeLimit has already bounded the body. Replay it once
-            # to the SDK, keeping the original disconnect channel intact.
-            body = await request.body()
-            try:
-                rpc = json.loads(body)
-            except (ValueError, RecursionError):
-                rpc = None
+        if request.method != "POST":
             if modern:
-                error = await self.security.validate_request(request, is_post=True)
-                response = error or await self.modern(request, rpc)
-                return await response(scope, receive, send)
-            if isinstance(rpc, dict) and rpc.get("method") == "initialize":
+                return await Response(status_code=400)(scope, receive, send)
+            return await self._sdk(scope, receive, send, session)
+        # Parse once for routing, including tools/list on an interactive session.
+        body = await request.body()
+        try:
+            rpc = json.loads(body)
+        except (ValueError, RecursionError):
+            rpc = None
+        method = rpc.get("method") if isinstance(rpc, dict) else None
+        principal = current_principal()
+        journal = self.router.journal
+        started = monotonic()
+        # Never copy an arbitrary method, correlation ID, argument or error into telemetry.
+        event = {"id": secrets.token_hex(16), "key": principal.key_id, "kind": "protocol",
+                 "action": method if method in (*SERVICE_METHODS, "tools/call") else "rpc",
+                 "sent": False, "returned": False}
+        service = method in SERVICE_METHODS
+        if journal and service:
+            journal.publish(principal.id, event, "received")
+        status = 0
+        failed = False
+
+        async def observe(message):
+            nonlocal status, failed
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body":
+                failed |= rpc_error(message.get("body", b""))
+            await send(message)
+
+        try:
+            if modern:
+                if session:
+                    response = Response(status_code=400)
+                else:
+                    error = await self.security.validate_request(request, is_post=True)
+                    response = error or await self.modern(request, rpc)
+                return await response(scope, receive, observe)
+            if not session and method == "initialize":
                 params = rpc.get("params")
                 session = isinstance(params, dict) and supports_form(params.get("capabilities"))
-
-            original = receive
-
+            # RequestSizeLimit has already bounded the body. Replay it once
+            # to the SDK, keeping the original disconnect channel intact.
             async def replay():
                 nonlocal body
                 if body is None:
-                    return await original()
+                    return await receive()
                 data, body = body, None
                 return {"type": "http.request", "body": data, "more_body": False}
 
-            receive = replay
+            return await self._sdk(scope, replay, observe, session)
+        finally:
+            # Router.invoke owns logical tool outcomes, including Ask continuations.
+            # A normal tool result with isError is still a valid protocol response.
+            rejected = failed or not 200 <= status < 300
+            if journal and (service or rejected):
+                event.update(http=status, duration=round((monotonic() - started) * 1000, 3),
+                             outcome="error" if rejected else "success",
+                             reason="rpc_error" if failed else "http_error" if rejected else "responded")
+                journal.publish(principal.id, event, "finished")
+
+    async def _sdk(self, scope, receive, send, session):
         if session:
             # The SDK binds its session to client_id and subject. Never pass
             # the original bearer credential into the session store.
@@ -133,6 +186,9 @@ class ChatTransport:
             result = {}
         else:
             return error(-32601, "Method not found", 404)
+        if method in ("server/discover", "tools/list"):
+            # Required on cacheable results in 2026-07-28. Do not share across keys.
+            result.update(cacheScope="private", ttlMs=0)
         result.setdefault("resultType", "complete")
         result["_meta"] = {META + "serverInfo": {"name": "MINSH", "version": self.router.settings.version}}
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": result},

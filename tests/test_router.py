@@ -239,6 +239,7 @@ def test_output_projection_preserves_cache_and_continuation():
 
 
 def test_output_mode_respects_quotes_and_pipelines():
+    assert router.output_mode("cat /x --help --json") == ("cat /x --help", True)
     assert router.output_mode("ls / --json ") == ("ls /", True)
     assert router.output_mode("cat /x | head -1 --json") == ("cat /x | head -1", True)
     for line in ["cat /x | --json", "grep /x '--json'", r"grep /x word\ --json", "ls /"]:
@@ -325,3 +326,32 @@ def test_inventory_is_bounded_and_display_only():
     assert rows[2]["local_mode"] == "ask" and "local_mode" not in rows[3]
     for bad in [None, [{"path": "../bad"}], data["resources"] * 180, [rows[2]]]:
         assert router.console_inventory({**data, "resources": bad}) is None
+
+
+@pytest.mark.asyncio
+async def test_agent_sequence(monkeypatch):
+    monkeypatch.setattr(router, "current_principal", lambda: SimpleNamespace(key_id="one"))
+    gateway = router.Router(Grants(), Settings(), {})
+    line, as_json = router.output_mode(r"echo 'a;b'; echo ---; echo x\;y; cat /AGENTS.md --json")
+    result = await gateway.invoke(line)
+    assert as_json and not result.isError
+    assert [b.text for b in result.content] == ["a;b", "---", "x;y", router.GUIDE]
+    assert router.public_result(result, True).structuredContent["results"][2] == {"text": "x;y"}
+    assert (await gateway.invoke("echo end;")).content[0].text == "end"
+    for line in [";echo x", "echo a;;echo b", "echo a;echo 'bad", "echo x;" * 17]:
+        assert (await gateway.invoke(line)).isError
+    sent = []
+
+    async def one(line, confirm):
+        sent.append(line)
+        if len(sent) == 3:
+            return router.fail()
+        return router.CallToolResult(content=[router.TextContent(type="text", text="ok")])
+
+    monkeypatch.setattr(gateway, "_single", one)
+    result = await gateway.invoke("cat /dev.host/AGENTS.md; echo ---; cat /dev.host/codebase.mcp/AGENTS.md; echo ---; ls /dev.host/codebase.mcp/bin")
+    assert result.isError and len(sent) == 3
+    assert "Command 3 failed" in result.content[2].text
+    sent.clear()
+    result = await gateway.invoke("ls /dev.host; echo 'a;b'; ls /other.host | grep -i mcp;")
+    assert sent == ["ls /dev.host", "echo 'a;b'", "ls /other.host | grep -i mcp"]

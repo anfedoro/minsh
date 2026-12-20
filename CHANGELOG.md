@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.0
+
+### Owner console
+
+- Follow MCP traffic from an API key to a host and service on the live
+  **Access map**. Expand the **Request log** to see a timeline of calls and
+  outcomes. Use the dashboard and **Events** to investigate failed requests,
+  authentication failures and denied calls. Choose a light, dark or system theme.
+- Manage per-tool **Allow**, **Ask** and **Deny** rules under **API & Permissions**.
+  Switching from Full to Custom access starts with the host's reported local
+  permissions. Review the proposed grants before saving.
+- This stable release includes the one-time approvals introduced in 0.2.1.
+  Enable trust separately for each app and host. An Ask call requires a
+  compatible app that presents the confirmation to a person.
+- Open the server root in a browser to reach the console. Use `/mcp` for new
+  chat connections. Existing MCP connections at `/` remain supported.
+
+### Client updates
+
+- **Hosts** shows the connected client version and can check for a newer
+  stable release. Confirm an update to let the idle host verify the signed
+  manifest, check its download, validate the profile and keep a versioned
+  backup. The console checks the version after reconnection.
+- Back up the database and client profiles. Upgrade the server first.
+  Clients older than 0.3.0 need one [manual update](docs/guide.md#update-or-remove-a-packaged-client)
+  before they can accept updates from the console.
+
+### Shell and diagnostics
+
+- Separate commands with `;` in a single call. Each command gets its own
+  access check. Use `grep -i` and `grep -Ei` in pipelines and request
+  `--help` after arguments.
+- Use [MINSH Verify](tools/minsh-verify/README.md) to compare tool calls,
+  errors, latency and reported token usage across models or client builds
+  through stdio or Streamable HTTP.
+
 ## 0.2.1 (prerelease)
 
 The host can now ask for confirmation before an MCP tool runs. For example,

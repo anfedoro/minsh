@@ -326,3 +326,16 @@ func (e *Engine) jobVisible(ctx context.Context, who, id string, snapshots map[*
 	}
 	return true
 }
+
+// HasActiveJobs is checked with foreground admission paused for a client update.
+func (e *Engine) HasActiveJobs() bool {
+	j := e.jobs
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, a := range j.records {
+		if a.cancel != nil {
+			return true
+		}
+	}
+	return false
+}
