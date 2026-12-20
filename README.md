@@ -207,14 +207,14 @@ docker compose pull server
 Compose defaults to `ghcr.io/anfedoro/minsh-server:latest`. To pin a release,
 set `MINSH_IMAGE` in `.env` to a published version or digest before pulling.
 
-**Offline** · [MINSH 0.3.0](https://github.com/anfedoro/minsh/releases/tag/v0.3.0)
+**Offline** · [MINSH 0.3.2](https://github.com/anfedoro/minsh/releases/tag/v0.3.2)
 includes the image and a standalone Compose file. Download the archive on a
 connected machine and transfer it to the server if needed.
 
 ```sh
 mkdir minsh-personal && cd minsh-personal
-curl -fLO https://github.com/anfedoro/minsh/releases/download/v0.3.0/minsh-server.tar.gz
-echo 'e3db885a6e5d0844e135c2182ea3409532f6145059661306f64e47d9b0952c22  minsh-server.tar.gz' | sha256sum -c - &&
+curl -fLO https://github.com/anfedoro/minsh/releases/download/v0.3.2/minsh-server.tar.gz
+echo '40a071d57ccdea17f3da7965225369a71f686ebea5369f47184daf0f38b046ac  minsh-server.tar.gz' | sha256sum -c - &&
   tar -xzf minsh-server.tar.gz && sh load-server.sh && cp server.env.example .env
 ```
 
