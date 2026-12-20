@@ -239,3 +239,32 @@ func Start(ctx context.Context, c Config) error            { return start(ctx, c
 func Stop(ctx context.Context, c Config) error             { return stop(ctx, c) }
 func Restart(ctx context.Context, c Config) error          { return restart(ctx, c) }
 func Inspect(ctx context.Context, c Config) (State, error) { return inspect(ctx, c) }
+
+func parseLaunchctlPrint(output string) State {
+	state := State{Installed: true, Loaded: true, Detail: "loaded"}
+	// launchctl also prints state and pid inside nested records. Only the
+	// first level of indented fields describes the LaunchAgent itself.
+	jobIndent := 0
+	for line := range strings.SplitSeq(output, "\n") {
+		field := strings.TrimLeft(line, " \t")
+		indent := len(line) - len(field)
+		key, value, ok := strings.Cut(field, " = ")
+		if !ok || indent == 0 {
+			continue
+		}
+		if jobIndent == 0 {
+			jobIndent = indent
+		}
+		if indent != jobIndent {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "pid":
+			state.PID, _ = strconv.Atoi(value)
+		case "state":
+			state.Running = value == "running"
+		}
+	}
+	return state
+}

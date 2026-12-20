@@ -173,3 +173,40 @@ func TestWriteManagedRejectsSharedWritableDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchctlPrint(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		running      bool
+		pid          int
+	}{
+		{"running with active coalitions", `gui/501/org.minsh.client = {
+	state = running
+	program = /path/to/minsh
+	pid = 90327
+	last exit code = (never exited)
+	resource coalition = {
+		state = active
+	}
+	jetsam coalition = {
+		state = active
+	}
+}`, true, 90327},
+		{"stopped with nested process", `gui/501/org.minsh.client = {
+    state = waiting
+    child = {
+        state = running
+        pid = 123
+    }
+}`, false, 0},
+		{"nested PID after job PID", "\tpid = 42\n\tstate = running\n\t\tpid = 99\n", true, 42},
+		{"no job state", "\tactive count = 0\n\t\tstate = running\n", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := State{Installed: true, Loaded: true, Detail: "loaded", Running: tc.running, PID: tc.pid}
+			if got := parseLaunchctlPrint(tc.output); got != want {
+				t.Fatalf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}

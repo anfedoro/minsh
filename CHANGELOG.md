@@ -1,5 +1,15 @@
 # Changelog
 
+## Client 0.3.1
+
+- **Fixed on macOS.** A running client could appear as `stopped (loaded)`
+  with an offline tunnel and unknown version. MINSH now reads the LaunchAgent's
+  own state and PID, ignoring nested entries in `launchctl print`.
+- **Added regression coverage** for nested state and PID fields with running,
+  stopped and missing job states.
+- **Upgrade** from 0.3.0 in **Hosts** with **Check for updates** and
+  **Update to 0.3.1**. Server 0.3.0 remains compatible.
+
 ## 0.3.0
 
 ### Owner console

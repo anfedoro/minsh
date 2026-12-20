@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH server and client **0.3.0**.
+This guide covers MINSH server **0.3.0** and client **0.3.1**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
 
@@ -345,6 +345,11 @@ confirms the update when the host reconnects with the requested version.
 If it does not reconnect, check `minsh --version` and `minsh service status`
 on that host before retrying. To roll back, stop the client and restore
 the versioned backup under its original name.
+
+On macOS, client 0.3.0 can report `stopped (loaded)` even when the host
+is online. If **Hosts** shows an online 0.3.0 client, use **Check for updates**
+there. After **Updated and reconnected**, run `minsh service status` on
+the Mac to check the running version, PID and tunnel.
 
 Choose **Manual update** for a client that predates remote updates, a
 development build, a Windows detached process, or an installation that the
