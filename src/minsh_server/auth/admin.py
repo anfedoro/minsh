@@ -61,7 +61,7 @@ def label(data):
 
 
 def encode_rules(rules):
-    """Omitted tools are denied. Preserve legacy x grants as Allow."""
+    """Keep grants for discovered tools distinct from manually listed tools."""
     if not isinstance(rules, dict) or len(rules) > 256:
         raise HTTPException(400, "Invalid access rules.")
     canonical = {}
@@ -74,7 +74,7 @@ def encode_rules(rules):
             or not isinstance(mode, str)
         ):
             raise HTTPException(400, "Invalid resource path.")
-        if mode in ("x", "ask"):
+        if mode in ("x", "ask", "auto-x", "auto-ask"):
             if len(parts) != 3 or not parts[0].endswith(".mcp") or parts[1] != "bin":
                 raise HTTPException(400, "Select a specific MCP tool.")
             canonical[path] = mode

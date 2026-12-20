@@ -248,6 +248,11 @@ func TestProviderDiagnostics(t *testing.T) {
 	absent("ready")
 	check(true, true, "ready.mcp: catalog verified, 1 allowed", "no tools allowed")
 	absent("disabled")
+	auto := mount("automatic")
+	auto.Discovery = "auto"
+	cfg.Mounts = append(cfg.Mounts, auto)
+	write()
+	check(true, true, "automatic.mcp: catalog verified, 2 discovered")
 	missing := mount("missing", "list")
 	missing.Command[0] = filepath.Join(root, "does-not-exist")
 	cfg.Mounts = append([]model.Mount{missing, mount("broken", "list"), mount("partial", "list", "missing")}, cfg.Mounts...)

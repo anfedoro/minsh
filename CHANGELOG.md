@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2
+
+- **Automatic MCP tool discovery.** Set `discovery = "auto"` on a configured
+  MCP mount to review its tools in **Hosts** and set per-key **Allow**, **Ask**
+  or **Deny** in **API & Permissions**. Search larger catalogs by name or
+  description. Check discovery locally with `minsh doctor --providers`.
+- **Access defaults.** Newly discovered tools require explicit custom grants.
+  Full access and existing manual grants do not enable them. Local limits
+  still apply. Upgrade both components to use discovery. Existing manual
+  configurations need no changes.
+
 ## Client 0.3.1
 
 - **Fixed on macOS.** A running client could appear as `stopped (loaded)`

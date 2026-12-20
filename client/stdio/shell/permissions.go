@@ -23,7 +23,9 @@ func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[
 	view := *e
 	view.volumes = make(map[string]*volume)
 	for target, mode := range rules {
-		toolRule := mode == "x" || mode == "ask"
+		// Keep manual grants distinct across changes of discovery policy.
+		auto := mode == "auto-x" || mode == "auto-ask"
+		toolRule := auto || mode == "x" || mode == "ask"
 		if !config.ValidRule(target, "") || !toolRule && !config.ValidRule(target, mode) {
 			return failure(unavailable)
 		}
@@ -34,8 +36,11 @@ func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[
 		}
 		if original.svc != nil {
 			tool, ok := strings.CutPrefix(rel, "bin/")
-			if !ok || !component(tool) || !toolRule || original.toolMode(tool) == "deny" {
+			if !ok || !component(tool) || !toolRule || auto != (original.Discovery == "auto") || original.localToolMode(tool) == "deny" {
 				continue
+			}
+			if auto {
+				mode = strings.TrimPrefix(mode, "auto-")
 			}
 		} else if toolRule {
 			continue
@@ -54,18 +59,16 @@ func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[
 	}
 	// Scope jobs and cursors to both the grant generation and its exact rules.
 	raw, _ := json.Marshal([]any{who, rules})
-	return view.Execute(ctx, fmt.Sprintf("%x", sha256.Sum256(raw)), line)
+	return view.runCommands(ctx, fmt.Sprintf("%x", sha256.Sum256(raw)), line)
 }
 
 func (v *volume) tool(name string) bool {
 	return v.toolMode(name) != "deny"
 }
 
-// A nil grant is local execution or Full access. In a scoped grant an
-// omitted tool is denied. Legacy "x" only allows what the host permits.
-func (v *volume) toolMode(name string) string {
+func (v *volume) localToolMode(name string) string {
 	raw, err := url.PathUnescape(name)
-	if err != nil || v.svc == nil || v.svc.policy == nil && !slices.Contains(v.AllowTools, raw) {
+	if err != nil || v.svc == nil || v.Discovery != "auto" && v.svc.policy == nil && !slices.Contains(v.AllowTools, raw) {
 		return "deny"
 	}
 	mode, set := v.ToolModes[raw]
@@ -73,6 +76,16 @@ func (v *volume) toolMode(name string) string {
 		mode = "allow"
 	}
 	if mode != "allow" && mode != "ask" {
+		return "deny"
+	}
+	return mode
+}
+
+// Automatic discovery delegates selection to explicit per-key grants only.
+// Neither local stdio nor a Full access key carries such a grant.
+func (v *volume) toolMode(name string) string {
+	mode := v.localToolMode(name)
+	if mode == "deny" || v.Discovery == "auto" && v.grant == nil {
 		return "deny"
 	}
 	if v.grant == nil {

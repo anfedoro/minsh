@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"fmt"
 	"minsh/client/internal/config"
 	"os"
 	"path/filepath"
@@ -341,5 +342,133 @@ func TestInventoryIsDisplayOnly(t *testing.T) {
 	}
 	if e.ServiceName("/demo.host/sample.mcp/bin/search --query private") != "sample.mcp" {
 		t.Fatal("wrong service")
+	}
+}
+
+func TestAutoDiscoveryRequiresExplicitGrant(t *testing.T) {
+	p, _, counter := fixture(t)
+	raw, err := os.ReadFile(p.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto := strings.Replace(string(raw), `allow_tools=["search"]`, `discovery="auto"
+tool_modes={forbidden="deny"}`, 1)
+	if err := os.WriteFile(p.ConfigPath, []byte(auto), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := t.Context()
+	version := e.TreeVersion()
+	e.discover(ctx, true)
+	if version == e.TreeVersion() {
+		t.Fatal("missing catalog invalidation")
+	}
+	version = e.TreeVersion()
+	e.discover(ctx, true)
+	if version != e.TreeVersion() {
+		t.Fatal("stable catalog invalidated")
+	}
+	rows := e.Inventory()["resources"].([]object)
+	if len(rows) != 4 || rows[1]["discovery"] != "auto" || rows[1]["catalog"] != "ready" ||
+		rows[2]["local_mode"] != "deny" || rows[3]["description"] != "Lookup" || rows[3]["available"] != true {
+		t.Fatal(rows)
+	}
+	const target = "sample.mcp/bin/search"
+	const cmd = "/demo.host/" + target + " --query test"
+	if !e.Execute(ctx, "full", cmd).IsError || strings.Contains(show(e.Execute(ctx, "full", "tree /demo.host")), "sample.mcp") {
+		t.Fatal("automatic service exposed without a per-tool grant")
+	}
+	for _, mode := range []string{"x", "ask", "auto", ""} {
+		if !e.ExecuteScoped(ctx, "key", cmd, map[string]string{target: mode}).IsError {
+			t.Fatal(mode)
+		}
+	}
+	if !e.ExecuteScoped(ctx, "key", "/demo.host/sample.mcp/bin/forbidden --query test", map[string]string{"sample.mcp/bin/forbidden": "auto-x"}).IsError {
+		t.Fatal("local deny overridden")
+	}
+	rules := map[string]string{target: "auto-ask"}
+	if r := e.ExecuteScoped(ctx, "key", cmd, rules); !r.IsError || !strings.Contains(show(r), "confirmation required") {
+		t.Fatal(show(r))
+	}
+	if _, err := os.Stat(counter); !os.IsNotExist(err) {
+		t.Fatal("unexpected call", err)
+	}
+	confirmed := false
+	approved := WithConfirmation(ctx, func(context.Context, Approval) bool { confirmed = true; return true })
+	if r := e.ExecuteScoped(approved, "key", cmd, rules); r.IsError || !confirmed {
+		t.Fatal(show(r))
+	}
+	rules[target] = "auto-x"
+	if r := e.ExecuteScoped(ctx, "key", "ls /demo.host/sample.mcp/bin", rules); r.IsError || !strings.Contains(show(r), "search") || strings.Contains(show(r), "forbidden") {
+		t.Fatal(show(r))
+	}
+	if r := e.ExecuteScoped(ctx, "key", "/demo.host/"+target+" --query retire", rules); r.IsError {
+		t.Fatal(show(r))
+	}
+	e.discover(ctx, true)
+	if r := e.ExecuteScoped(ctx, "key", cmd, rules); !r.IsError {
+		t.Fatal("retired tool still granted")
+	}
+	if got, err := os.ReadFile(counter); err != nil || strings.Count(string(got), "\n") != 2 {
+		t.Fatal(string(got), err)
+	}
+}
+
+func TestLargeCatalogKeepsPermissionsWithoutDescriptions(t *testing.T) {
+	p, _, _ := fixture(t)
+	e, err := Open(p, "inventory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	v := e.volumes["sample.mcp"]
+	v.Discovery = "auto"
+	tools := make(map[string]string)
+	for i := range 400 {
+		tools[fmt.Sprintf("name%d", i)] = strings.Repeat("界", 160)
+	}
+	v.svc.observed.Store(&observedCatalog{tools: tools})
+	rows, _ := e.Inventory()["resources"].([]object)
+	if len(rows) != 402 || rows[2]["description"] != nil || rows[2]["path"] != "sample.mcp/bin/name0" || rows[2]["local_mode"] != "allow" {
+		t.Fatal("lost tool or permissions in a large catalog")
+	}
+}
+
+func TestAutoDiscoveryFailureIsIsolated(t *testing.T) {
+	p, _, counter := fixture(t)
+	f, err := os.OpenFile(p.ConfigPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`
+[[mounts]]
+name="offline"
+type="mcp"
+discovery="auto"
+command=["/missing/program"]
+`)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.discover(t.Context(), true)
+	rows := e.Inventory()["resources"].([]object)
+	if rows[1]["catalog"] != "failed" || rows[3]["available"] != nil {
+		t.Fatal(rows)
+	}
+	if _, err := os.Stat(counter); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if !e.ExecuteScoped(t.Context(), "key", "/demo.host/sample.mcp/bin/search --query test", map[string]string{"sample.mcp/bin/search": "auto-x"}).IsError {
+		t.Fatal("automatic grant applied to manual service")
 	}
 }

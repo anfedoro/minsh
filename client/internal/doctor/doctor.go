@@ -180,7 +180,7 @@ func Run(ctx context.Context, p paths.Paths, executable string, output io.Writer
 			name := "mount " + m.Node()
 			if err := config.ValidatePrograms([]model.Mount{m}); err != nil {
 				add(name, errors.New("MCP program unavailable"), "", true)
-			} else if len(m.AllowTools) == 0 {
+			} else if m.Discovery != "auto" && len(m.AllowTools) == 0 {
 				add(name, nil, "no tools allowed, provider not started", false)
 			} else if !checkProviders {
 				add(name, nil, "executable present, use doctor --providers to check the catalog", false)
@@ -188,7 +188,11 @@ func Run(ctx context.Context, p paths.Paths, executable string, output io.Writer
 				add(name, errors.New("catalog check skipped due to invalid policy or state"), "", true)
 			} else {
 				count, err := shell.CheckProvider(ctx, m)
-				add(name, err, fmt.Sprintf("catalog verified, %d allowed tool(s)", count), true)
+				detail := fmt.Sprintf("catalog verified, %d allowed tool(s)", count)
+				if m.Discovery == "auto" {
+					detail = fmt.Sprintf("catalog verified, %d discovered tool(s), requires Custom access", count)
+				}
+				add(name, err, detail, true)
 			}
 		}
 	}

@@ -263,9 +263,10 @@ async def test_restricted_grants_never_fall_back_to_old_client(monkeypatch):
     assert (await gateway.invoke("ls /dev.host")).isError
     assert socket.sent.empty()
     gateway.channels["link"].permissions = 1
-    rows["dev.host"]["rules"] = '{"svc.mcp/bin/show":"ask"}'
-    assert (await gateway.invoke("/dev.host/svc.mcp/bin/show")).isError
-    assert socket.sent.empty()
+    for mode in ("ask", "auto-x", "auto-ask"):
+        rows["dev.host"]["rules"] = json.dumps({"svc.mcp/bin/show": mode})
+        assert (await gateway.invoke("/dev.host/svc.mcp/bin/show")).isError
+        assert socket.sent.empty()
     gateway.channels["link"].permissions = 2
     del rows["dev.host"]["rules"]
     assert (await gateway.invoke("ls /dev.host")).isError
@@ -319,7 +320,11 @@ def test_inventory_is_bounded_and_display_only():
         {"path": "svc.mcp/bin/show", "kind": "tool", "mode": "x", "available": True, "local_mode": "ask"},
         {"path": "svc.mcp/bin/read", "kind": "tool", "mode": "x", "local_mode": "invalid"},
     ]}
+    data["resources"][1].update(discovery="auto", catalog="ready")
+    data["resources"][2].update(description=" Read   messages ", command="private")
     rows = router.console_inventory(data)["resources"]
+    assert rows[1]["catalog"] == "ready" and rows[2]["discovery"] == "auto"
+    assert rows[2]["description"] == "Read messages" and "command" not in rows[2]
     assert rows[0] == {"path": "docs", "kind": "filesystem", "mode": "lr"}
     assert rows[1]["description"] == "x y"
     assert rows[2]["available"]

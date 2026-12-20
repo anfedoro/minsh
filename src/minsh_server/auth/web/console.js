@@ -205,8 +205,8 @@ const ownerConsole = (() => {
       list.append(element("summary", "Key rules · " + rules.length));
       for (const [path, value] of rules) {
         const row = element("div", "", "summary-row");
-        row.append(element("code", path), element("span", value === "x" ? "Allow" :
-          value === "ask" ? "Ask" : value || "Deny"));
+        row.append(element("code", path), element("span", value === "x" || value === "auto-x" ? "Allow" :
+          value === "ask" || value === "auto-ask" ? "Ask" : value || "Deny"));
         list.append(row);
       }
       if (!rules.length) list.append(element("p", "No resources granted."));

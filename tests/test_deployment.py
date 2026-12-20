@@ -1185,6 +1185,30 @@ mcp.run(transport="stdio")
             denied = await run(call)
             assert denied.isError and "confirmation" not in denied.content[0].text
             assert calls.read_text() == "1111"
+            # Switch a live provider to discovery without a tool list. The console
+            # must receive its catalog before any agent can see or call it.
+            client[2].write_bytes(valid_policy.replace(
+                b'allow_tools = ["read_mail"]', b'discovery = "auto"'
+            ))
+            async with asyncio.timeout(18):
+                while True:
+                    data = (await http.get("/admin/state")).json()
+                    device = next(h for h in data["hosts"] if h["id"] == host)
+                    inventory = (device["inventory"] or {}).get("resources", [])
+                    if any(r["path"] == target and r.get("discovery") == "auto" for r in inventory):
+                        break
+                    await asyncio.sleep(.1)
+            assert any(r["path"] == "archive.mcp/bin/send_mail" for r in inventory)
+            assert not archive.with_suffix(".sent").exists()
+            for rule, allowed in [("x", False), ("auto-ask", False), ("auto-x", True), (None, False)]:
+                await change("grant-hosts", id=key.split("_")[1], hosts=[host],
+                             rules={host: {target: rule} if rule else {}})
+                result = await run(call)
+                assert result.isError is not allowed
+                assert ("confirmation required" in result.content[0].text) == (rule == "auto-ask")
+                assert (await run("/demo.host/archive.mcp/bin/send_mail")).isError
+            assert calls.read_text() == "11111"
+            assert not archive.with_suffix(".sent").exists()
             # Stop the client before revocation. Exercise the saved credentials
             # with a valid profile so a local config error cannot pass this test.
             restarted.terminate()

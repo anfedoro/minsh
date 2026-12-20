@@ -299,6 +299,12 @@ def console_inventory(data):
         if kind == "rule" and (not rel or resources.get(parent, {}).get("kind") != "filesystem"):
             return None
         row = resources[path] = {"path": path, "kind": kind, "mode": mode}
+        if kind == "mcp" and item.get("discovery") == "auto":
+            row["discovery"] = "auto"
+            status = item.get("catalog")
+            row["catalog"] = status if status in ("pending", "ready", "failed") else "failed"
+        if kind == "tool" and resources[parent].get("discovery") == "auto":
+            row["discovery"] = "auto"
         if kind == "tool" and item.get("local_mode") in ("allow", "ask", "deny"):
             row["local_mode"] = item["local_mode"]
         if kind == "tool" and isinstance(item.get("available"), bool):
@@ -603,8 +609,8 @@ class Router:
                 return fail(), "denied"
             if not isinstance(rules, dict) or not all(isinstance(m, str) for m in rules.values()):
                 return fail(), "denied"
-            if "ask" in rules.values() and channel.permissions != 2:
-                return fail("Host upgrade required for Ask permissions"), "denied"
+            if channel.permissions != 2 and any(m in ("ask", "auto-x", "auto-ask") for m in rules.values()):
+                return fail("Host upgrade required for Ask or discovery permissions"), "denied"
             frame = {"type": "scoped_request", "rules": rules}
         if channel.permissions == 2:
             frame["permissions"] = channel.permissions

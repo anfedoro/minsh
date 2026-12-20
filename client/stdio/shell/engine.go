@@ -31,6 +31,7 @@ type Engine struct {
 	assigned          bool
 	endpoint          string
 	volumes           map[string]*volume
+	automatic         []*volume
 	policyFile        string
 	revision          [32]byte
 	cursorKey         [32]byte
@@ -75,6 +76,9 @@ func Open(p paths.Paths, scope string) (*Engine, error) {
 			}
 		} else {
 			v.svc = &service{mount: m}
+			if m.Discovery == "auto" {
+				e.automatic = append(e.automatic, v)
+			}
 		}
 		e.volumes[m.Node()] = v
 	}
@@ -291,6 +295,19 @@ func checkVirtualTarget(ctx context.Context, c command, v *volume) error {
 }
 
 func (e *Engine) Execute(ctx context.Context, who, line string) *result {
+	// Keep the service directory and its instructions out of unscoped views.
+	if len(e.automatic) > 0 {
+		view := *e
+		view.volumes = maps.Clone(e.volumes)
+		for _, v := range e.automatic {
+			delete(view.volumes, v.Node())
+		}
+		return view.runCommands(ctx, who, line)
+	}
+	return e.runCommands(ctx, who, line)
+}
+
+func (e *Engine) runCommands(ctx context.Context, who, line string) *result {
 	if who == "" || !e.current() {
 		return failure(changed)
 	}

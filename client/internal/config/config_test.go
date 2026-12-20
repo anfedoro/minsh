@@ -378,3 +378,31 @@ func TestLocalOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiscoveryPolicy(t *testing.T) {
+	m := model.Mount{Name: "demo", Type: "mcp", Command: []string{filepath.Join(t.TempDir(), "provider")}, Discovery: "auto", ToolModes: map[string]string{"remove": "deny", "save": "ask"}}
+	if err := ValidateMounts([]model.Mount{m}); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeMode(&m, "+x", "bin/save"); err != nil || m.ToolModes["save"] != "ask" {
+		t.Fatal(m, err)
+	}
+	if err := changeMode(&m, "-x", "bin/find"); err != nil || m.ToolModes["find"] != "deny" {
+		t.Fatal(m, err)
+	}
+	if err := changeMode(&m, "+x", "bin/find"); err != nil || m.ToolModes["find"] != "" || len(m.AllowTools) != 0 {
+		t.Fatal(m, err)
+	}
+	for _, change := range []func(*model.Mount){
+		func(x *model.Mount) { x.Discovery = "yes" },
+		func(x *model.Mount) { x.AllowTools = []string{"save"} },
+		func(x *model.Mount) { x.ToolModes = map[string]string{"*": "allow"} },
+		func(x *model.Mount) { x.Type = "filesystem"; x.Path = t.TempDir(); x.Command = nil; x.ToolModes = nil },
+	} {
+		bad := m
+		change(&bad)
+		if ValidateMounts([]model.Mount{bad}) == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}

@@ -184,6 +184,13 @@ function check(parent, title, checked) {
   return input;
 }
 
+function catalogLabel(resource, count) {
+  if (resource.discovery !== "auto") return count;
+  if (resource.catalog === "pending") return "Discovering tools… Refresh to check.";
+  if (resource.catalog === "failed") return "Discovery failed · retrying automatically";
+  return "Auto discovery · " + count;
+}
+
 function resourceGroup(resource, children, groupName) {
   const service = resource.kind === "mcp";
   const group = element(children.length ? "details" : "div", "", "mount");
@@ -194,7 +201,7 @@ function resourceGroup(resource, children, groupName) {
   const unit = service ? "tool" : "rule";
   const count = children.length + " " + unit + (children.length === 1 ? "" : "s");
   const mode = resource.mode || "No permissions";
-  heading.append(label, element("span", service ? count : mode + (children.length ? " · " + count : ""), "mount-meta"));
+  heading.append(label, element("span", service ? catalogLabel(resource, count) : mode + (children.length ? " · " + count : ""), "mount-meta"));
   group.append(heading);
   if (!children.length) return group;
 
@@ -210,9 +217,12 @@ function resourceGroup(resource, children, groupName) {
       let detail = child.mode || "No permissions";
       if (service) {
         const status = child.available === undefined ? "Not checked" : child.available ? "Last seen" : "Missing from last listing";
-        detail = "Local " + modeLabel(child.local_mode) + " · " + status;
+        detail = child.discovery === "auto"
+          ? "Custom access required · Local limit " + modeLabel(child.local_mode)
+          : "Local " + modeLabel(child.local_mode) + " · " + status;
       }
       row.append(element("code", child.path.slice(resource.path.length + 1)), element("small", detail));
+      if (child.description) row.append(element("small", child.description, "tool-description"));
       list.append(row);
     }
     group.append(list);
@@ -408,7 +418,8 @@ function modeLabel(mode) {
   return ({allow: "Allow", ask: "Ask", deny: "Deny"})[mode] || "Unknown";
 }
 
-function toolEditor(row, path, local, saved) {
+function toolEditor(row, path, local, saved, auto) {
+  const prefix = auto ? "auto-" : "";
   const select = element("select", "");
   select.setAttribute("aria-label", "Key permission for " + path);
   for (const mode of ["deny", "ask", "allow"]) {
@@ -416,7 +427,7 @@ function toolEditor(row, path, local, saved) {
     option.value = mode;
     select.append(option);
   }
-  select.value = saved === "x" ? "allow" : saved === "ask" ? "ask" : "deny";
+  select.value = saved === prefix + "x" ? "allow" : saved === prefix + "ask" ? "ask" : "deny";
   const label = element("label", "Key ");
   label.append(select);
   const effective = element("small", "");
@@ -427,9 +438,9 @@ function toolEditor(row, path, local, saved) {
   }
   select.addEventListener("change", update);
   update();
-  row.append(element("small", "Local " + modeLabel(local)), label, effective,
+  row.append(element("small", (auto ? "Local limit " : "Local ") + modeLabel(local)), label, effective,
     hint("Tool permissions", "The stricter rule wins. Deny hides the tool. Ask requires confirmation for each call. Allow permits calls only if the host allows them too."));
-  return () => select.value === "allow" ? "x" : select.value === "ask" ? "ask" : null;
+  return () => select.value === "allow" ? prefix + "x" : select.value === "ask" ? prefix + "ask" : null;
 }
 
 // Only an existing Full grant starts from the host's current permissions.
@@ -439,7 +450,7 @@ function customDefaults(host) {
   for (const item of host.inventory.resources) {
     if (item.kind === "filesystem") {
       rules[item.path] = item.mode;
-    } else if (item.kind === "tool" && host.tool_modes) {
+    } else if (item.kind === "tool" && host.tool_modes && item.discovery !== "auto") {
       if (item.local_mode === "allow") rules[item.path] = "x";
       if (item.local_mode === "ask") rules[item.path] = "ask";
     }
@@ -451,15 +462,25 @@ function resourceEditor(parent, host, saved) {
   const grid = element("div", "", "resources");
   const items = host.inventory?.resources || [];
   const paths = new Map();
-  function add(path, mode, tool, local) {
+  function add(path, mode, tool, local, item, container = grid) {
     if (paths.has(path)) return;
     const row = element("div", "", "rule");
     row.append(element("code", path));
     const current = Object.hasOwn(saved, path) ? saved[path] : "";
     if (tool) {
-      paths.set(path, toolEditor(row, path, host.tool_modes ? local : null, current));
-      grid.append(row);
-      return;
+      const auto = item ? item.discovery === "auto" : current.startsWith("auto-");
+      if (auto && item) {
+        row.firstChild.textContent = path.split("/").pop();
+        row.firstChild.title = path;
+      }
+      if (item?.description) row.append(element("small", item.description, "tool-description"));
+      if (!item) row.append(element("small", "Saved rule · tool missing from current inventory"));
+      if (current && auto !== current.startsWith("auto-")) {
+        row.append(element("small", "Discovery mode changed. Review access before saving."));
+      }
+      paths.set(path, toolEditor(row, path, host.tool_modes ? local : null, current, auto));
+      container.append(row);
+      return row;
     }
     const bits = [];
     for (const [bit, title] of Object.entries(fileActions)) {
@@ -487,10 +508,44 @@ function resourceEditor(parent, host, saved) {
     grid.append(row);
   }
   for (const item of items) {
-    if (item.kind === "filesystem" || item.kind === "tool") add(item.path, item.mode, item.kind === "tool", item.local_mode);
+    if (item.kind === "filesystem") add(item.path, item.mode, false);
+    if (item.kind === "tool" && item.discovery !== "auto") add(item.path, item.mode, true, item.local_mode, item);
+    if (item.kind !== "mcp" || item.discovery !== "auto") continue;
+    const tools = items.filter(t => t.kind === "tool" && t.path.startsWith(item.path + "/bin/"));
+    const group = element("details", "", "discovered");
+    const count = tools.length + (tools.length === 1 ? " tool" : " tools");
+    group.append(element("summary", item.path + " · " + catalogLabel(item, count)));
+    if (tools.length) {
+      group.append(element("small", "New tools start at Deny. Descriptions come from the provider. Review each permission before saving."));
+    }
+    const list = element("div", "", "discovered-tools");
+    const rows = tools.map(t => ({
+      row: add(t.path, t.mode, true, t.local_mode, t, list),
+      text: (t.path + " " + (t.description || "")).toLowerCase()
+    }));
+    if (tools.length > 6) {
+      const search = element("input", "");
+      search.type = "search";
+      search.placeholder = "Filter tools by name or description";
+      search.setAttribute("aria-label", "Filter tools in " + item.path);
+      const empty = element("small", "No matching tools.");
+      empty.hidden = true;
+      search.addEventListener("input", () => {
+        const query = search.value.trim().toLowerCase();
+        for (const {row, text} of rows) row.hidden = !text.includes(query);
+        empty.hidden = rows.some(({row}) => !row.hidden);
+      });
+      // Enter in a filter must never submit the access form.
+      search.addEventListener("keydown", event => {
+        if (event.key === "Enter") event.preventDefault();
+      });
+      group.append(search, empty);
+    }
+    group.append(list);
+    grid.append(group);
   }
   for (const [path, mode] of Object.entries(saved)) {
-    if (!paths.has(path)) add(path, mode, mode === "x" || mode === "ask");
+    if (!paths.has(path)) add(path, mode, ["x", "ask", "auto-x", "auto-ask"].includes(mode));
   }
   if (!host.scoped) grid.append(element("small", "Restricted access requires a connected, compatible client."));
   else if (!host.tool_modes) grid.append(element("small", "Update the host client before using Ask. An Ask rule blocks this key’s entire host assignment on older clients."));
@@ -553,7 +608,7 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
       modes.append(option);
       return input;
     }
-    const full = mode("Full access", wasFull, "Use every resource allowed by the local client, including future additions. Saving Full access replaces custom rules. Local restrictions always apply.");
+    const full = mode("Full access", wasFull, "Use locally granted resources, including future additions. Auto-discovered tools require Custom access. Saving Full access replaces custom rules.");
     const custom = mode("Custom access", !wasFull, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
     custom.disabled = wasFull && (!host.scoped || !host.inventory || host.inventory.truncated);
     const editor = element("div", "");
@@ -576,6 +631,9 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
         note.textContent = wasFull
           ? "Starting from current host permissions. Tools with unknown permissions default to Deny. Review before saving."
           : "New tools default to Deny. Changes apply when you save.";
+      }
+      if (host.inventory?.resources.some(item => item.discovery === "auto")) {
+        note.textContent += full.checked ? " Full access excludes auto-discovered tools." : " Choose permissions under each auto-discovered service.";
       }
       warning.textContent = !trust.checked ? "Ask calls are blocked for this key on this host."
         : !host.elicitation ? "Ask requires a connected host with confirmation support."

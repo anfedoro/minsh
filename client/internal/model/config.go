@@ -49,6 +49,7 @@ type Mount struct {
 	Permissions  []string          `toml:"permissions,omitempty"`
 	Exclude      []string          `toml:"exclude,omitempty"`
 	Command      []string          `toml:"command,omitempty"`
+	Discovery    string            `toml:"discovery,omitempty"`
 	AllowTools   []string          `toml:"allow_tools,omitempty"`
 	ToolModes    map[string]string `toml:"tool_modes,omitempty"`
 }

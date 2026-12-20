@@ -166,6 +166,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 		fmt.Fprintln(out, "Incompatible permissions protocol. Connected for client updates only.")
 	} else {
 		fmt.Fprintln(out, "Connected to MINSH; shell ready")
+		wg.Go(func() { engine.WatchCatalogs(ctx) })
 	}
 	// Coalesce change notifications. Never rely on delivery for authorization.
 	var versionMu sync.Mutex

@@ -63,6 +63,19 @@ func changeMode(m *model.Mount, delta, rel string) error {
 		if !ok || delta[1:] != "x" || err != nil || name == "" || name == "." || name == ".." || url.PathEscape(name) != escaped {
 			return invalidMode
 		}
+		if m.Discovery == "auto" {
+			if add {
+				if m.ToolModes[name] == "deny" {
+					delete(m.ToolModes, name)
+				}
+			} else {
+				if m.ToolModes == nil {
+					m.ToolModes = map[string]string{}
+				}
+				m.ToolModes[name] = "deny"
+			}
+			return nil
+		}
 		if add && !slices.Contains(m.AllowTools, name) {
 			m.AllowTools = append(m.AllowTools, name)
 		}

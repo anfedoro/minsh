@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"minsh/client/internal/config"
 	"minsh/client/internal/model"
 	"minsh/client/internal/supervisor"
 )
@@ -29,9 +30,14 @@ type catalog struct {
 	session      *mcp.ClientSession
 }
 
+type observedCatalog struct {
+	tools  map[string]string // escaped name to short display description
+	failed bool
+}
+
 type service struct {
 	generation atomic.Uint64
-	observed   atomic.Pointer[map[string]bool]
+	observed   atomic.Pointer[observedCatalog]
 	last       [32]byte
 	policy     *supervisor.Endpoint
 	mu         sync.Mutex
@@ -60,9 +66,21 @@ func (s *service) disconnectLocked() {
 
 // Fetch a fresh snapshot for every discovery and invocation. A disconnected
 // session may be reopened on the next request, never by replaying the call.
-func (s *service) snapshot(ctx context.Context) (*catalog, error) {
+func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.mount.Discovery == "auto" {
+		// Publish failures under the same lock as successes, so a failed poll
+		// cannot overwrite a newer successful listing from a concurrent call.
+		defer func() {
+			if err != nil && err != changed {
+				if seen := s.observed.Load(); seen == nil || !seen.failed {
+					s.observed.Store(&observedCatalog{failed: true})
+					s.generation.Add(1)
+				}
+			}
+		}()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if s.policy != nil {
@@ -113,7 +131,7 @@ func (s *service) snapshot(ctx context.Context) (*catalog, error) {
 			if tool == nil {
 				return nil, downstream
 			}
-			if !slices.Contains(s.mount.AllowTools, tool.Name) {
+			if s.mount.Discovery != "auto" && !slices.Contains(s.mount.AllowTools, tool.Name) {
 				continue
 			}
 			name := url.PathEscape(tool.Name)
@@ -122,6 +140,10 @@ func (s *service) snapshot(ctx context.Context) (*catalog, error) {
 			}
 			if !component(name) || cat.tools[name] != nil {
 				return nil, downstream
+			}
+			if s.mount.Discovery == "auto" && (len(cat.tools) >= 512 || tool.Name == "*" ||
+				!config.ValidRule(s.mount.Node()+"/bin/"+name, "")) {
+				return nil, limit
 			}
 			cat.tools[name] = tool
 		}
@@ -132,12 +154,17 @@ func (s *service) snapshot(ctx context.Context) (*catalog, error) {
 				return nil, changed
 			}
 			cat.revision = sha256.Sum256(b)
-			if s.last != cat.revision || s.observed.Load() == nil {
-				names := make(map[string]bool, len(cat.tools))
-				for name := range cat.tools {
-					names[name] = true
+			if seen := s.observed.Load(); s.last != cat.revision || seen == nil || seen.failed {
+				names := make(map[string]string, len(cat.tools))
+				for name, tool := range cat.tools {
+					desc := ""
+					if s.mount.Discovery == "auto" {
+						label := []rune(tool.Description)
+						desc = string(label[:min(160, len(label))])
+					}
+					names[name] = desc
 				}
-				s.observed.Store(&names)
+				s.observed.Store(&observedCatalog{tools: names})
 				s.last = cat.revision
 				s.generation.Add(1)
 			}
@@ -229,7 +256,7 @@ var unknownArgument = errors.New("unknown tool argument. Run the same tool with 
 
 // CheckProvider opens a separate stdio session for discovery only.
 func CheckProvider(ctx context.Context, mount model.Mount) (int, error) {
-	if mount.Type != "mcp" || len(mount.Command) == 0 || len(mount.AllowTools) == 0 {
+	if mount.Type != "mcp" || len(mount.Command) == 0 || mount.Discovery != "auto" && len(mount.AllowTools) == 0 {
 		return 0, unavailable
 	}
 	srv := &service{mount: mount}

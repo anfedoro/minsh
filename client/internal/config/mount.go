@@ -53,7 +53,7 @@ func ValidateMounts(mounts []model.Mount, private ...string) error {
 		names[name] = true
 		switch m.Type {
 		case "filesystem":
-			if len(m.Command)+len(m.AllowTools) > 0 || m.ToolModes != nil || !filepath.IsAbs(m.Path) {
+			if m.Discovery != "" || len(m.Command)+len(m.AllowTools) > 0 || m.ToolModes != nil || !filepath.IsAbs(m.Path) {
 				return errors.New("filesystem mount requires an absolute directory")
 			}
 			root, e := filepath.EvalSymlinks(m.Path)
@@ -105,8 +105,14 @@ func ValidateMounts(mounts []model.Mount, private ...string) error {
 				}
 			}
 		case "mcp":
+			if m.Discovery != "" && m.Discovery != "auto" {
+				return errors.New("MCP discovery must be auto or omitted")
+			}
+			if m.Discovery == "auto" && len(m.AllowTools) != 0 {
+				return errors.New("remove allow_tools before enabling automatic discovery")
+			}
 			if m.Path != "" || len(m.Rules)+len(m.Permissions)+len(m.Exclude) != 0 || len(m.Command) == 0 || !filepath.IsAbs(m.Command[0]) {
-				return errors.New("MCP mount requires an absolute executable and allow_tools")
+				return errors.New("MCP mount requires an absolute executable and no filesystem options")
 			}
 			for _, a := range m.Command {
 				if strings.ContainsRune(a, 0) {
@@ -119,8 +125,9 @@ func ValidateMounts(mounts []model.Mount, private ...string) error {
 				}
 			}
 			for tool, mode := range m.ToolModes {
-				if !slices.Contains(m.AllowTools, tool) {
-					return errors.New("tool_modes requires an exact name in allow_tools")
+				if tool == "" || tool == "*" || strings.IndexFunc(tool, unicode.IsControl) >= 0 ||
+					m.Discovery != "auto" && !slices.Contains(m.AllowTools, tool) {
+					return errors.New("tool_modes requires an exact tool name permitted by the mount")
 				}
 				if mode != "allow" && mode != "ask" && mode != "deny" {
 					return errors.New("tool_modes values must be allow, ask or deny")

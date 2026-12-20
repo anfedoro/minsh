@@ -1,19 +1,65 @@
 package shell
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/url"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"minsh/client/internal/config"
 	"minsh/client/internal/supervisor"
 )
 
-// Inventory never opens a provider or enumerates the host filesystem. Only
-// operator-selected virtual names and the last observed tool list are shared.
+// WatchCatalogs runs only on an authenticated remote connection. List changes
+// invalidate the snapshot immediately. Poll quieter providers and retry failures
+// once a minute, independently of requests and the connection heartbeat.
+func (e *Engine) WatchCatalogs(ctx context.Context) {
+	if len(e.automatic) == 0 {
+		return
+	}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var next time.Time
+	for ctx.Err() == nil {
+		refresh := time.Now().After(next)
+		if refresh {
+			next = time.Now().Add(time.Minute)
+		}
+		e.discover(ctx, refresh)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (e *Engine) discover(ctx context.Context, refresh bool) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for _, v := range e.automatic {
+		if !refresh && v.svc.observed.Load() != nil {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if ctx.Err() != nil || !e.current() {
+				return
+			}
+			_, _ = v.svc.snapshot(ctx)
+		})
+	}
+	wg.Wait()
+}
+
+// Inventory reads immutable snapshots. Do not send command lines, input
+// schemas, provider instructions or filesystem contents to the console.
 func (e *Engine) Inventory() object {
 	rows := []object{}
 	data := object{"os": runtime.GOOS, "arch": runtime.GOARCH}
@@ -28,22 +74,43 @@ func (e *Engine) Inventory() object {
 				rows = append(rows, object{"path": name + "/" + rel, "kind": "rule", "mode": v.Rules[rel]})
 			}
 		} else {
-			names := slices.Clone(v.AllowTools)
-			if v.svc.policy != nil {
-				names = []string{supervisor.PolicyListTool, supervisor.PolicyTool}
-			}
-			slices.Sort(names)
 			seen := v.svc.observed.Load()
-			for _, tool := range slices.Compact(names) {
-				id := url.PathEscape(tool)
-				if id == "." || id == ".." {
-					id = strings.ReplaceAll(id, ".", "%2E")
+			var ids []string
+			if v.Discovery == "auto" {
+				row["discovery"] = "auto"
+				switch {
+				case seen == nil:
+					row["catalog"] = "pending"
+				case seen.failed:
+					row["catalog"] = "failed"
+				default:
+					row["catalog"] = "ready"
+					ids = slices.Sorted(maps.Keys(seen.tools))
 				}
-				item := object{"path": name + "/bin/" + id, "kind": "tool", "mode": "x", "local_mode": v.toolMode(id)}
+			} else {
+				names := slices.Clone(v.AllowTools)
+				if v.svc.policy != nil {
+					names = []string{supervisor.PolicyListTool, supervisor.PolicyTool}
+				}
+				slices.Sort(names)
+				for _, tool := range slices.Compact(names) {
+					id := url.PathEscape(tool)
+					if id == "." || id == ".." {
+						id = strings.ReplaceAll(id, ".", "%2E")
+					}
+					ids = append(ids, id)
+				}
+			}
+			for _, id := range ids {
+				item := object{"path": name + "/bin/" + id, "kind": "tool", "mode": "x", "local_mode": v.localToolMode(id)}
 				if v.svc.policy != nil {
 					item["available"] = true
 				} else if seen != nil {
-					item["available"] = (*seen)[id]
+					desc, ok := seen.tools[id]
+					item["available"] = ok
+					if v.Discovery == "auto" {
+						item["description"] = desc
+					}
 				}
 				rows = append(rows, item)
 			}
@@ -53,7 +120,18 @@ func (e *Engine) Inventory() object {
 		}
 	}
 	data["resources"] = rows
-	if raw, err := json.Marshal(data); err != nil || len(raw) > 128<<10 || len(rows) > 512 {
+	raw, err := json.Marshal(data)
+	// Tool descriptions are optional. Keep the permissions editor usable
+	// when the names and limits alone fit the existing inventory budget.
+	if len(rows) <= 512 && len(raw) > 128<<10 {
+		for _, row := range rows {
+			if row["kind"] == "tool" {
+				delete(row, "description")
+			}
+		}
+		raw, err = json.Marshal(data)
+	}
+	if err != nil || len(raw) > 128<<10 || len(rows) > 512 {
 		delete(data, "resources")
 		data["truncated"] = true
 	}

@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH server **0.3.0** and client **0.3.1**.
+This guide covers MINSH server and client **0.3.2**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
 
@@ -48,7 +48,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.0/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.2/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -262,7 +262,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.3.0 server distribution includes a separate offline installer
+The 0.3.2 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -460,9 +460,48 @@ pipelines and `nohup`. Filesystem mounts reject `exec` and `execute`.
 
 A configured external service executes under the client's OS account.
 Restrict that account separately. A tool can modify data even if the
-filesystem mounts are read-only. An empty `allow_tools` grants no calls.
-Use separate read-only service credentials where possible. New tools
-stay unavailable until explicitly allowed.
+filesystem mounts are read-only. Use separate read-only service credentials
+where possible.
+
+### Discover tools in the console
+
+Upgrade both the server and the host client first. Configure the provider
+once on the host. For an existing mount, replace its `allow_tools` list
+with `discovery = "auto"`. Keep its command and environment settings.
+
+```toml
+[[mounts]]
+name = "codebase"
+type = "mcp"
+command = ["/opt/mcp/codebase-memory-mcp"]
+discovery = "auto"
+```
+
+1. Set the absolute path to the executable you trust. Run `minsh config validate`
+   and `minsh doctor --providers`. Changing the live config interrupts active jobs.
+2. Open **Hosts → Resources** to check discovery. The connected client starts
+   the configured process and requests its tool list without calling any tool.
+   It sends names and up to 160 characters of each provider description to
+   the console. It does not scan the host or download software.
+3. In **API & Permissions**, expand the key, choose **Custom access** for
+   this host and expand the service. Filter large lists by name or description.
+   Select **Allow**, **Ask** or **Deny** for each tool and choose **Save access**.
+   **Ask** requires a trusted integration that supports confirmations.
+
+New names start at **Deny**, even on keys with **Full access**. Local stdio
+has no API key grant and cannot use these mounts. Previous manual grants
+do not transfer to discovery mode. An optional local `tool_modes` setting
+such as `{ delete_project = "deny", index_repository = "ask" }` limits all keys.
+
+The client refreshes on tool list changes and polls about once a minute,
+including after failures. An unavailable tool cannot run. A saved grant
+applies again if the same path returns in the same mode. Review grants when
+replacing a provider or reusing its mount name.
+
+### Manage an explicit list on the host
+
+Without `discovery`, an empty `allow_tools` grants no calls. New tools
+stay unavailable until explicitly listed.
 
 For per-tool limits, add `tool_modes` to the same MCP mount. Use exact
 provider names from `allow_tools`. A listed tool without a `tool_modes`
@@ -634,15 +673,17 @@ key, expand it under **Active keys**. Check a host and choose its access.
 
 - Switching an existing grant from **Full access** to **Custom access**
   copies the host's current folder permissions and tool settings into the
-  editor. Tools without a reported local setting start at **Deny**.
+  editor. Automatically discovered tools and tools without a reported
+  local setting start at **Deny**.
   Review the selection and choose **Save access** to apply it.
 - **Custom access** starts with no permissions on a newly selected host.
   Grant specific folder operations or individual tools. For text search,
   select List, Read and Search. Add a path such as `workspace/reports`
   to override its parent. A blank subpath rule blocks that path.
-- **Full access** includes everything the local client allows now and
-  in the future. Saving it replaces custom rules for this host. Local
-  restrictions still apply. Older host-wide grants use this mode.
+- **Full access** includes locally allowed folders and manually listed
+  tools now and in the future. It excludes services using automatic tool
+  discovery. Saving it replaces custom rules for this host. Local restrictions
+  still apply. Older host-wide grants use this mode.
 
 For each tool under **Custom access**, compare **Local** (the host limit),
 **Key** (your selection) and **Effective** (the result after saving).
