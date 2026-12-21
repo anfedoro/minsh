@@ -320,6 +320,8 @@ def console_inventory(data):
                 row["risk"] = item["risk"]
         if kind == "tool" and item.get("local_mode") in ("allow", "ask", "deny"):
             row["local_mode"] = item["local_mode"]
+            if row["local_mode"] == "deny" and item.get("host_restriction") in ("allow_tools", "tool_modes"):
+                row["host_restriction"] = item["host_restriction"]
         if kind == "tool" and isinstance(item.get("available"), bool):
             row["available"] = item["available"]
         if isinstance(item.get("description"), str):

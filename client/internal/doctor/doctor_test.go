@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -246,6 +247,30 @@ func TestProviderDiagnostics(t *testing.T) {
 	}
 	check(false, true, "executable present")
 	absent("ready")
+	if runtime.GOOS == "linux" {
+		t.Run("optional user session", func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			t.Setenv("XDG_RUNTIME_DIR", dir)
+			for _, providers := range []bool{false, true} {
+				var output bytes.Buffer
+				err := Run(t.Context(), p, exe, &output, providers)
+				if err != nil || !strings.Contains(output.String(), "! background service: systemctl unavailable") ||
+					strings.Contains(output.String(), "not installed (optional)") {
+					t.Fatal(err, output.String())
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\necho 257\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			if err := Run(t.Context(), p, exe, &output, false); err != nil ||
+				!strings.Contains(output.String(), "✓ systemd user session: reachable") ||
+				!strings.Contains(output.String(), "✓ background service: not installed (optional)") {
+				t.Fatal(err, output.String())
+			}
+		})
+	}
 	check(true, true, "ready.mcp: catalog verified, 1 allowed", "no tools allowed")
 	absent("disabled")
 	auto := mount("automatic")

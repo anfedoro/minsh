@@ -35,6 +35,7 @@ type catalog struct {
 
 type observedCatalog struct {
 	tools    map[string]string // escaped name to short display description
+	unlisted []string          // console only, never part of the executable catalog
 	risks    map[string]string
 	provider string
 	revision [32]byte
@@ -250,6 +251,7 @@ func (s *service) snapshotLocked(ctx context.Context, stage bool) (result *catal
 	cat := &catalog{tools: map[string]*mcp.Tool{}, instructions: s.session.InitializeResult().Instructions, session: s.session}
 	size := len(cat.instructions)
 	risks := map[string]string{}
+	var unlisted []string
 	cursor := ""
 	for page := 0; page < 64; page++ {
 		list, err := s.session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
@@ -274,12 +276,17 @@ func (s *service) snapshotLocked(ctx context.Context, stage bool) (result *catal
 			if tool == nil {
 				return nil, downstream
 			}
-			if s.mount.Discovery != "auto" && !slices.Contains(s.mount.AllowTools, tool.Name) {
-				continue
-			}
 			name := url.PathEscape(tool.Name)
 			if name == "." || name == ".." {
 				name = strings.ReplaceAll(name, ".", "%2E")
+			}
+			if s.mount.Discovery != "auto" && !slices.Contains(s.mount.AllowTools, tool.Name) {
+				// Keep only displayable names. Unlisted schemas and descriptions
+				// must not affect validation or become visible to an agent.
+				if component(name) && config.ValidRule(s.mount.Node()+"/bin/"+name, "") {
+					unlisted = append(unlisted, name)
+				}
+				continue
 			}
 			if !component(name) || cat.tools[name] != nil {
 				return nil, downstream
@@ -299,7 +306,13 @@ func (s *service) snapshotLocked(ctx context.Context, stage bool) (result *catal
 		}
 		cursor = list.NextCursor
 		if cursor == "" {
-			b, err := json.Marshal([]any{cat.tools, risks, s.provider})
+			revision := []any{cat.tools, risks, s.provider}
+			if len(unlisted) != 0 {
+				slices.Sort(unlisted)
+				unlisted = slices.Compact(unlisted)
+				revision = append(revision, unlisted)
+			}
+			b, err := json.Marshal(revision)
 			if err != nil {
 				return nil, downstream
 			}
@@ -319,7 +332,7 @@ func (s *service) snapshotLocked(ctx context.Context, stage bool) (result *catal
 					}
 					names[name] = desc
 				}
-				cat.preview = &observedCatalog{tools: names, risks: risks, provider: s.provider, revision: cat.revision}
+				cat.preview = &observedCatalog{tools: names, unlisted: unlisted, risks: risks, provider: s.provider, revision: cat.revision}
 				if stage {
 					return cat, nil
 				}

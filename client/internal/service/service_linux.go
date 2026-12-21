@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"minsh/client/internal/fssecure"
@@ -28,6 +29,10 @@ func unitPath() (string, error) {
 func install(ctx context.Context, c Config) error {
 	unit, err := SystemdUnit(c)
 	if err != nil {
+		return err
+	}
+	// Check before creating or replacing the unit, even on a reinstall.
+	if err := CheckUserSession(ctx); err != nil {
 		return err
 	}
 	if err := fssecure.PreparePrivateDir(c.StateDir); err != nil {
@@ -112,6 +117,9 @@ func run(ctx context.Context, args ...string) error {
 
 func userBus(dir string, uid int) error {
 	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("runtime directory %s is missing", dir)
+	}
 	if err != nil {
 		return err
 	}
@@ -120,6 +128,9 @@ func userBus(dir string, uid int) error {
 	}
 	bus := filepath.Join(dir, "bus")
 	info, err = os.Lstat(bus)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("user bus socket %s is missing", bus)
+	}
 	if err != nil {
 		return err
 	}
@@ -131,19 +142,61 @@ func userBus(dir string, uid int) error {
 
 func userCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...)
+	if cmd.Err != nil {
+		return nil, errors.New("systemctl unavailable. Install systemd or check PATH. Use 'minsh run' for foreground operation")
+	}
 	_, runtimeSet := os.LookupEnv("XDG_RUNTIME_DIR")
 	_, busSet := os.LookupEnv("DBUS_SESSION_BUS_ADDRESS")
 	if !runtimeSet && !busSet {
 		if err := userBus(dir, os.Getuid()); err != nil {
-			return nil, fmt.Errorf("user bus unavailable: %w (check your login session with loginctl user-status)", err)
+			return nil, sessionUnavailable(err.Error())
 		}
 		cmd.Env = append(cmd.Environ(), "XDG_RUNTIME_DIR="+dir)
 	}
 	return cmd, nil
 }
 
+func sessionUnavailable(reason string) error {
+	uid := os.Getuid()
+	return fmt.Errorf("systemd user session unavailable for UID %d (%s).\n"+
+		"  Log in directly as the MINSH user and check: loginctl user-status %[1]d\n"+
+		"  For startup at boot and after logout, an administrator can run:\n"+
+		"    sudo loginctl enable-linger %[1]d\n"+
+		"    sudo systemctl start user@%[1]d.service\n"+
+		"  To install after login, run as the MINSH user: minsh service install && minsh service start\n"+
+		"  Without a user service, use 'minsh run' in the foreground", uid, reason)
+}
+
+// CheckUserSession queries the manager itself. A socket can outlive a session,
+// and the MINSH unit need not exist yet.
+func CheckUserSession(ctx context.Context) error {
+	return checkUserSession(ctx, runtimeDir())
+}
+
+func runtimeDir() string {
+	return "/run/user/" + strconv.Itoa(os.Getuid())
+}
+
+func checkUserSession(ctx context.Context, dir string) error {
+	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd, err := userCommand(probe, dir, "show", "--property=Version", "--value")
+	if err != nil {
+		return err
+	}
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if probe.Err() != nil {
+		return sessionUnavailable("systemctl --user show: " + probe.Err().Error())
+	}
+	if err != nil || strings.TrimSpace(string(out)) == "" {
+		return sessionUnavailable("systemctl --user show failed. Check XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS")
+	}
+	return nil
+}
+
 func systemctl(ctx context.Context, args ...string) ([]byte, error) {
-	cmd, err := userCommand(ctx, "/run/user/"+strconv.Itoa(os.Getuid()), args...)
+	cmd, err := userCommand(ctx, runtimeDir(), args...)
 	if err != nil {
 		return nil, err
 	}

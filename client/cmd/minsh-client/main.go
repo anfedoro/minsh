@@ -38,7 +38,7 @@ func (r runner) Chmod(_ context.Context, mode, target string) error {
 	return config.Chmod(p.ConfigPath, p.StateDir, mode, target)
 }
 
-func (r runner) Init(_ context.Context, options cli.InitOptions) error {
+func (r runner) Init(ctx context.Context, options cli.InitOptions) error {
 	warnDomainController()
 	var input io.Reader
 	var closer io.Closer
@@ -50,12 +50,18 @@ func (r runner) Init(_ context.Context, options cli.InitOptions) error {
 		}
 		defer closer.Close()
 	}
-	return onboarding.Initialize(r.client.Paths.ConfigPath, r.client.Paths.StateDir, onboarding.InitOptions{
+	err := onboarding.Initialize(r.client.Paths.ConfigPath, r.client.Paths.StateDir, onboarding.InitOptions{
 		Share: options.Share, Endpoint: options.Endpoint, DeviceName: options.DeviceName, DeviceDescription: options.DeviceDescription,
 		Supervisor: options.Supervisor, SupervisorSet: options.SupervisorSet, NonInteractive: options.NonInteractive,
 		Force: options.Force, AddService: options.AddService, ServiceID: options.ServiceID, ServiceName: options.ServiceName,
 		ServiceDescription: options.ServiceDescription, ServiceCommand: options.ServiceCommand, AllowTools: options.AllowTools,
 	}, input, os.Stdout)
+	if err == nil && !options.NonInteractive {
+		if warning := service.CheckUserSession(ctx); warning != nil {
+			fmt.Fprintln(os.Stderr, "Optional background service:", warning)
+		}
+	}
+	return err
 }
 
 func (r runner) Login(ctx context.Context, newDevice bool) error {

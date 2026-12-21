@@ -92,6 +92,13 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         for risk in ("safe", "unsafe", "harmful", "unknown"):
             resources.append(dict(kind="tool", discovery="auto", risk=risk,
                                   path="test.mcp/bin/" + risk, local_mode="allow"))
+        resources.extend([
+            dict(kind="tool", path="test.mcp/bin/private", discovery="auto", risk="safe",
+                 local_mode="deny", host_restriction="tool_modes", available=True),
+            dict(kind="mcp", path="mail.mcp", rediscover=True),
+            dict(kind="tool", path="mail.mcp/bin/send", local_mode="deny",
+                 host_restriction="allow_tools", available=True),
+        ])
         data["hosts"] = [dict(id="host", name="demo.host", online=True, scoped=True,
                               status="ACTIVE", usage={}, tool_modes=True, elicitation=True,
                               inventory=dict(resources=resources))]
@@ -122,9 +129,15 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         key = page.locator("#key-list")
         await key.get_by_text("Test", exact=True).click()
         await key.get_by_label("Trust test.mcp for this key").check()
-        await key.get_by_text("1 allowed · 1 ask · 2 denied").wait_for()
+        await key.get_by_text("1 allowed · 1 ask · 3 denied").wait_for()
         await key.get_by_role("radio", name="Custom access").check()
         await key.locator(".discovered summary").click()
+        for tool, reason in [("test.mcp/bin/private", "tool_modes"), ("mail.mcp/bin/send", "allow_tools")]:
+            lock = key.get_by_role("button", name="About host restriction for " + tool)
+            await lock.click()
+            await key.get_by_role("tooltip").filter(has_text=reason).wait_for()
+            await page.keyboard.press("Escape")
+            assert not await key.get_by_label("Key permission for " + tool).count()
         assert await key.locator(".discovered select").evaluate_all(
             "items => items.map(e => e.selectedOptions[0].textContent)"
         ) == ["Default · Allow", "Default · Ask", "Deny", "Deny"]
@@ -133,7 +146,7 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         await page.get_by_text("Host access updated.").wait_for()
         assert saved[0]["rules"] == {"host": {"home": "lrsip", "test.mcp/bin/unsafe": "auto-unsafe"}}
         assert saved[0]["trusted_mcp"] == {"host": {"test.mcp": "a"*64}}
-        await key.get_by_text("0 allowed · 1 ask · 3 denied").wait_for()
+        await key.get_by_text("0 allowed · 1 ask · 4 denied").wait_for()
         await key.locator(".discovered summary").click()
         reset = key.get_by_role("button", name="Restore defaults for test.mcp on demo.host")
         warnings = []
@@ -151,6 +164,24 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         assert len(bytes.fromhex(restored[0].pop("operation"))) == 16
         assert restored == [{"key": "key", "id": "host", "service": "test.mcp"}]
         assert len(saved) == 1
+        # A host restriction can arrive after this key already had a grant.
+        data["keys"][0]["rules"]["host"]["mail.mcp/bin/send"] = "x"
+        await page.reload()
+        await key.get_by_text("Test", exact=True).click()
+        await key.get_by_label("Remove saved Allow").check()
+        await key.get_by_text("Save access").click()
+        await page.get_by_text("Host access updated.").wait_for()
+        assert saved[-1]["rules"] == {"host": {"home": "lrsip", "test.mcp/bin/unsafe": "auto-unsafe"}}
+        await page.goto(ORIGIN + "/admin?section=hosts")
+        hosts = page.locator("#host-list")
+        await hosts.locator(".inventory > summary").click()
+        await hosts.locator(".mount-heading").filter(has_text="mail.mcp").click()
+        lock = hosts.get_by_role("button", name="About host restriction for mail.mcp/bin/send")
+        await lock.hover()
+        await hosts.get_by_role("tooltip").filter(has_text="allow_tools").wait_for()
+        await page.keyboard.press("Escape")
+        await lock.focus()
+        await hosts.get_by_role("tooltip").filter(has_text="allow_tools").wait_for()
         await browser.close()
 
 

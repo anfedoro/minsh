@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.5
+
+- **MCP Rediscovery.** Hosts and Custom access now show a lock explaining
+  which tools the host blocks. Update the client as well as the server to
+  see names outside the host’s `allow_tools` list. Refreshing the catalog
+  does not grant access to those tools.
+- **API & Permissions.** Each host has a separate card with its name and
+  connection status. You can revoke an existing key grant while the host
+  blocks the tool. Lock hints stay open after scrolling to the button.
+- **Linux user services.** Interactive setup and `minsh doctor` now warn
+  when the systemd user manager is unreachable and explain how to restore
+  the session or run in the foreground. `minsh service install` checks the
+  manager before writing or replacing the unit.
+
 ## 0.3.4
 
 - **Rediscover one MCP service** from Hosts using its existing session.

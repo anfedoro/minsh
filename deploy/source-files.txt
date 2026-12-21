@@ -81,6 +81,7 @@ client/internal/service/service_linux_test.go
 client/internal/service/service_test.go
 client/internal/service/service_unsupported.go
 client/internal/service/service_windows.go
+client/internal/service/session_other.go
 client/internal/service/status.go
 client/internal/service/status_test.go
 client/internal/supervisor/state.go

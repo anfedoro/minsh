@@ -1064,6 +1064,10 @@ mcp.run(transport="stdio")
                 assert (await run("cat " + path + "/result")).isError
                 assert marker.read_text() == "1"
             assert (await run(resume)).isError
+            await change("rediscover", id=host, service="mail.mcp")
+            assert "send_mail" not in str((await structured("ls /demo.host/mail.mcp/bin")).content)
+            assert (await run("/demo.host/mail.mcp/bin/send_mail")).isError
+            assert not provider.with_suffix(".sent").exists()
             fresh_page = await structured("ls /demo.host --limit 1")
             resume = (
                 "ls /demo.host --limit 1 --cursor "
@@ -1075,9 +1079,11 @@ mcp.run(transport="stdio")
             assert usage["success"] >= 5 and usage["error"] >= 1
             displayed = next(h for h in owner_state["hosts"] if h["id"] == host)
             assert displayed["inventory"]["os"] and displayed["inventory"]["arch"]
-            resources = {r["path"] for r in displayed["inventory"]["resources"]}
-            assert {"workspace", "mail.mcp", "mail.mcp/bin/read_mail"} <= resources
-            assert "mail.mcp/bin/send_mail" not in resources
+            resources = {r["path"]: r for r in displayed["inventory"]["resources"]}
+            assert {"workspace", "mail.mcp", "mail.mcp/bin/read_mail"} <= resources.keys()
+            locked = resources["mail.mcp/bin/send_mail"]
+            assert locked["available"] and locked["local_mode"] == "deny"
+            assert locked["host_restriction"] == "allow_tools"
             assert str(tmp_path) not in str(displayed["inventory"])
             assert any(r["service"] == "mail.mcp" and r["calls"] > 0 for r in displayed["services"])
             assert "grant-host" in {r["action"] for r in owner_state["history"]}

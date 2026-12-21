@@ -139,8 +139,12 @@ def test_rediscover_and_restore_one_service(tmp_path):
             for tool, risk in [("read", "safe"), ("add", "unsafe"), ("remove", "harmful")]:
                 inventory["resources"].append(dict(kind="tool", path=name + "/bin/" + tool,
                     mode="x", available=True, local_mode="allow", risk=risk))
+            inventory["resources"].append(dict(kind="tool", path=name + "/bin/private",
+                mode="x", available=True, local_mode="deny", host_restriction="tool_modes", risk="safe"))
             assert refresh("busy") == refresh("failed") == 409
             assert refresh("ready", reset=False) == 200
+            device = next(h for h in client.get("/admin/state").json()["hosts"] if h["id"] == uid)
+            assert device["inventory"]["resources"][-1]["host_restriction"] == "tool_modes"
             assert keys()["First"]["rules"][uid] == original
             assert refresh("ready", operation="a"*32) == 200
             assert post("restore-service", id=uid, service=name, key=key, operation="a"*32).is_success
@@ -152,6 +156,21 @@ def test_rediscover_and_restore_one_service(tmp_path):
             assert refresh("ready", concurrent=True) == 409
             assert keys()["First"]["rules"][uid] == {}
             assert keys()["Second"]["rules"][uid] == original
+
+
+def test_manual_restore_skips_tools_outside_host_list():
+    from types import SimpleNamespace
+
+    from minsh_server.auth.admin import restored_rules
+
+    channel = SimpleNamespace(inventory={"resources": [
+        dict(kind="mcp", path="mail.mcp", rediscover=True),
+        dict(kind="tool", path="mail.mcp/bin/read", available=True, local_mode="allow"),
+        dict(kind="tool", path="mail.mcp/bin/send", available=True, local_mode="deny",
+             host_restriction="allow_tools"),
+    ]})
+    grant = {"rules": '{"mail.mcp/bin/send":"x"}', "trusted_mcp": "{}"}
+    assert restored_rules(channel, "mail.mcp", grant) == '{"mail.mcp/bin/read":"x"}'
 
 
 def test_lost_activation_requires_matching_catalog(tmp_path):

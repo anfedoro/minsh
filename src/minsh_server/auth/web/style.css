@@ -162,8 +162,8 @@ rect.error,.legend :last-child::before {fill:var(--danger);background:var(--dang
   .metric .glyph {display:none}
 }
 #create, #key-list form { flex-wrap: wrap }
-.grants { flex: 1 1 100%; margin: .5rem 0; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 8px; min-width: 0; font-size: .9rem; font-weight: 400 }
-.grants legend { font-weight: 600 }
+.grants { flex: 1 1 100%; margin: .5rem 0; padding: 0; border: 0; min-width: 0; font-size: .9rem; font-weight: 400 }
+.grants legend { font-weight: 600; padding: 0; margin-bottom: .45rem }
 #issued-access.unassigned { color: var(--warning); font-weight: 600 }
 .grants label { display: flex; align-items: baseline; gap: .5rem; padding: .3rem 0; overflow-wrap: anywhere }
 .grants input { width: auto; flex: none; accent-color: var(--accent) }
@@ -187,13 +187,36 @@ rect.error,.legend :last-child::before {fill:var(--danger);background:var(--dang
 .modes { gap: .2rem 1rem; flex-wrap: wrap }
 .modes label { font-weight: 500 }
 .modes label:has(:checked) { color: var(--accent); font-weight: 700 }
-.grant-host > div { margin: .2rem 0 .6rem 1.35rem }
-.grant-host > label small { margin: 0 0 0 auto }
+.grant-host {
+  --inset: clamp(.75rem, 1.5vw, 1.15rem);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--paper);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 6%);
+}
+.grant-host + .grant-host { margin-top: 1rem }
+.grant-host > label {
+  align-items: center;
+  gap: .7rem;
+  padding: .75rem var(--inset);
+  background: var(--bg);
+  border-radius: 10px;
+  font-size: 1rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.grant-host > label:has(:checked) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border-radius: 10px 10px 0 0;
+  border-bottom: 1px solid var(--line);
+}
+.grant-host > label input { margin: 0; width: 1rem; height: 1rem }
+.grant-host > label small { margin: 0 0 0 auto; font-weight: 500 }
+.grant-host > div { padding: .65rem var(--inset) .95rem }
 @media (max-width: 560px) {
   #key-list summary { grid-template-columns: .8rem 1fr auto; gap: .25rem .4rem }
   #key-list summary small { grid-column: 2 / -1 }
   #key-list form > button { width: 100% }
-  .grant-host > div { margin-left: 0 }
   .grants { width: 100% }
   #key-list form, #create { grid-template-columns: minmax(0, 1fr) }
   .info { height: 2rem; width: 2rem }
@@ -212,6 +235,9 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 .mount-items { max-height: min(18rem, 45vh); overflow-y: auto; margin: 0 0 .6rem 1.25rem; padding: 0 .65rem; background: var(--bg); border-radius: 6px }
 .mount-items > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .1rem .5rem; padding: .35rem 0 }
 .mount-items small { margin: 0 }
+.host-lock { display: inline-flex; align-items: center; color: var(--warning) }
+.host-lock .info { color: inherit }
+.full-mode .rule:has(.host-lock) label { display: none }
 .service-action { margin: .4rem 0 .65rem; padding: .35rem .7rem; font-size: .85rem }
 .full-mode .service-action { display: none }
 .tool-description { flex: 1 1 100%; overflow-wrap: anywhere }
@@ -244,7 +270,6 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 }
 .resources .discovered .rule .tool-description { order: 1 }
 .mount code { overflow-wrap: anywhere }
-.grant-host + .grant-host { border-top: 1px solid var(--line); margin-top: .5rem; padding-top: .5rem }
 .resources .rule, .extra { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; margin: .8rem 0 }
 .resources code { flex: 1 1 100%; overflow-wrap: anywhere }
 .resources label { padding: 0; font-weight: 400 }
@@ -262,7 +287,6 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 #host-list li > div { flex: 1 }
 @media (max-width: 560px) {
   #host-list li { display: grid; grid-template-columns: minmax(0, 1fr) }
-  .grants { padding: .5rem }
   .mount-heading { grid-template-columns: .7rem minmax(0, 1fr); row-gap: .15rem }
   .mount-meta { grid-column: 2 }
   .mount-items { margin-left: 0 }

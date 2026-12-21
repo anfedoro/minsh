@@ -198,7 +198,14 @@ func Run(ctx context.Context, p paths.Paths, executable string, output io.Writer
 	}
 
 	serviceCfg := service.Config{Executable: executable, ConfigPath: p.ConfigPath, StateDir: p.StateDir}
-	serviceState, serviceErr := inspectService(ctx, serviceCfg)
+	var serviceState service.State
+	serviceErr := service.CheckUserSession(ctx)
+	if serviceErr == nil {
+		if runtime.GOOS == "linux" {
+			add("systemd user session", nil, "reachable", false)
+		}
+		serviceState, serviceErr = inspectService(ctx, serviceCfg)
+	}
 	if serviceErr != nil {
 		add("background service", serviceErr, "", false)
 	} else if !serviceState.Installed {

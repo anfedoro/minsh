@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH **0.3.4**. When upgrading, start with the server.
+This guide covers MINSH **0.3.5**. When upgrading, start with the server.
 Older clients can reconnect while you update each host in **Hosts**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
@@ -55,7 +55,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.4/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.5/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -280,7 +280,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.3.4 server distribution includes a separate offline installer
+The 0.3.5 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -712,7 +712,10 @@ The client refreshes a private status file in its state directory every
 (older than 75 seconds) yields `unknown`. Use the same `--state-dir`
 as the service. `minsh status` also reports the separate detached client.
 
-On Linux, use a terminal in your own systemd user session. The installer
+On Linux, interactive setup and `minsh doctor` check that the systemd user
+manager responds, even before you install the service. A warning still
+allows you to use `minsh run` in the foreground. `minsh service install`
+checks again before creating or replacing the unit. On success it
 writes `$XDG_CONFIG_HOME/systemd/user/minsh.service` (by default
 `~/.config/systemd/user/minsh.service`) and enables it for future logins.
 It resolves relative profile paths at installation time. Use
@@ -721,8 +724,23 @@ that must remain available after logout needs a persistent user manager.
 If both `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` are absent,
 MINSH checks ownership and permissions on `/run/user/<uid>` and its
 bus socket before supplying the runtime directory to `systemctl --user`.
-It preserves explicit session settings. If the manager is unreachable,
-check `loginctl user-status` from the account that installed the unit.
+It preserves explicit session settings.
+
+If the manager is unreachable, log in directly as the account that will
+run MINSH and check `loginctl user-status "$(id -u)"`. If the runtime
+directory or bus is missing, let systemd create it. For a server that
+needs to run MINSH from boot and after logout, an administrator can enable
+lingering for that account. Run these commands from the MINSH account
+so the shell selects its UID before invoking sudo.
+
+```sh
+sudo loginctl enable-linger "$(id -u)"
+sudo systemctl start "user@$(id -u).service"
+```
+
+Run `minsh doctor` again, then `minsh service install` and
+`minsh service start` as the regular user. MINSH never enables lingering
+itself. On systems without systemd, use `minsh run`.
 
 On temporary network loss, the client retries. If the gateway rejects
 the tunnel credentials, the client exits with status 77 and the managed
@@ -786,7 +804,7 @@ tools. The [quick start](quick-start.md) uses two clients with one
 read-only folder each. The screenshot also shows a sample invoice MCP on archive.host.
 The letters beside a folder show local permissions.
 
-![Resources on archive.host and office.host in MINSH 0.3.4](hosts.png)
+![Resources on archive.host and office.host in MINSH 0.3.5](hosts.png)
 
 Opening the host inventory does not browse files or start providers.
 **Last seen** reflects the latest catalog.
@@ -809,7 +827,20 @@ after ten seconds, the refresh stops. Retry once that call finishes.
 
 Rediscovery keeps saved rules and trust settings. A new tool can inherit
 trusted host defaults. A changed provider identity requires review.
-An explicit tool list in the local profile still limits the catalog.
+
+After a successful refresh, **Hosts → Resources** shows the tools reported
+by the service, including tools the host blocks. Hover over the lock, focus
+it with the keyboard or tap it to see the reason. The same lock appears in
+**API & Permissions → Custom access**.
+
+- **Outside the host list** means the tool is missing from `allow_tools`.
+  The updated client reports its name and restriction to the owner console
+  without sending the tool description or schema.
+- **Denied by the host** means `tool_modes` explicitly sets the tool to `deny`.
+
+Locked tools stay hidden from agents. Only a change to the host profile can
+lift the restriction. A key’s own **Deny** remains editable. Clients through
+0.3.4 omit tools outside `allow_tools` from the inventory.
 
 To replace custom tool permissions, save pending edits first. In
 **API & Permissions**, open the key, locate its host under **Custom access**
@@ -1113,10 +1144,10 @@ by the server.
 
 ## Upgrade from earlier MINSH builds
 
-When upgrading from 0.3.2 or 0.3.3, keep the server database and each client profile.
+When upgrading from 0.3.2, 0.3.3 or 0.3.4, keep the server database and each client profile.
 Update the server first. Existing keys retain their assignments and no MCP
 service becomes trusted automatically. In **Hosts**, choose **Check for updates**
-and **Update to 0.3.4** for one host at a time. Wait for **Updated and
+and **Update to 0.3.5** for one host at a time. Wait for **Updated and
 reconnected** and confirm the client version. On each host, the optional
 `minsh doctor --providers` check verifies its local catalog. Review the
 [service defaults](#discover-tools-in-the-console) before enabling trust.

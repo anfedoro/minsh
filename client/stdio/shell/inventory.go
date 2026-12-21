@@ -121,6 +121,9 @@ func (e *Engine) inventory(target string, preview *observedCatalog) object {
 			}
 			for _, id := range ids {
 				item := object{"path": name + "/bin/" + id, "kind": "tool", "mode": "x", "local_mode": v.localToolMode(id)}
+				if item["local_mode"] == "deny" {
+					item["host_restriction"] = "tool_modes"
+				}
 				if v.svc.policy != nil {
 					item["available"] = true
 				} else if seen != nil {
@@ -134,6 +137,17 @@ func (e *Engine) inventory(target string, preview *observedCatalog) object {
 					}
 				}
 				rows = append(rows, item)
+			}
+			if seen != nil {
+				for _, id := range seen.unlisted {
+					rows = append(rows, object{
+						"path": name + "/bin/" + id, "kind": "tool", "mode": "x",
+						"available": true, "local_mode": "deny", "host_restriction": "allow_tools",
+					})
+					if len(rows) > 512 {
+						break
+					}
+				}
 			}
 		}
 		if len(rows) > 512 {

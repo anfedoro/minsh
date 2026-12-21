@@ -110,16 +110,18 @@ function element(tag, text, className) {
 
 let tipNumber = 0;
 let activeTip;
+let tipAnchor;
 
 function closeTip() {
   if (activeTip) activeTip.hidden = true;
   activeTip = null;
+  tipAnchor = null;
 }
 
-function hint(title, message) {
+function hint(title, message, icon = "info-icon") {
   const wrap = element("span", "", "hint");
   const button = element("button", "", "info");
-  button.append($("info-icon").content.cloneNode(true));
+  button.append($(icon).content.cloneNode(true));
   const tip = element("span", message, "tip");
   tip.hidden = true;
   tip.id = "tip-" + ++tipNumber;
@@ -133,6 +135,7 @@ function hint(title, message) {
     activeTip = tip;
     tip.hidden = false;
     const rect = button.getBoundingClientRect();
+    tipAnchor = rect;
     const left = Math.min(rect.left, innerWidth - tip.offsetWidth - 12);
     tip.style.left = Math.max(12, left) + "px";
     tip.style.top = (rect.bottom + tip.offsetHeight + 10 < innerHeight
@@ -155,12 +158,31 @@ function hint(title, message) {
   return wrap;
 }
 
+function hostLock(tool) {
+  const reason = tool.host_restriction === "allow_tools"
+    ? "The service offers this tool, but the host’s allow_tools list excludes it."
+    : tool.host_restriction === "tool_modes"
+      ? "The host explicitly sets this tool to Deny in tool_modes."
+      : "The host’s local policy blocks this tool.";
+  const label = element("small", "Locked by host", "host-lock");
+  label.append(hint("host restriction for " + tool.path,
+    reason + " Only the host administrator can change this in the client’s config.toml. Key permissions cannot override it.",
+    "lock-icon"));
+  return label;
+}
+
 document.addEventListener("pointerdown", event => {
   if (!event.target.closest(".hint")) closeTip();
 });
 document.addEventListener("keydown", event => { if (event.key === "Escape") closeTip(); });
 window.addEventListener("resize", closeTip);
-window.addEventListener("scroll", closeTip);
+// A delayed scroll event from bringing a button into view can arrive after
+// the tap. Close only if the anchor actually moved, including inside lists.
+window.addEventListener("scroll", () => {
+  if (!activeTip) return;
+  const rect = activeTip.previousElementSibling.getBoundingClientRect();
+  if (rect.top !== tipAnchor.top || rect.left !== tipAnchor.left) closeTip();
+}, true);
 
 for (const [id, message] of Object.entries({
   "endpoint-label": "Paste this URL into your chat’s Streamable HTTP settings. Use a separate API key as its bearer token.",
@@ -295,7 +317,11 @@ function resourceGroup(resource, children, groupName, host) {
           ? "Service default " + modeLabel(suggestedMode(child)) + " · Local limit " + modeLabel(child.local_mode)
           : "Local " + modeLabel(child.local_mode) + " · " + status;
       }
-      row.append(element("code", child.path.slice(resource.path.length + 1)), element("small", detail));
+      row.append(element("code", child.path.slice(resource.path.length + 1)));
+      if (service && child.local_mode === "deny") {
+        if (child.available === false) row.append(element("small", "Missing from last listing"));
+        row.append(hostLock(child));
+      } else row.append(element("small", detail));
       if (child.description) row.append(element("small", child.description, "tool-description"));
       list.append(row);
     }
@@ -500,6 +526,16 @@ function suggestedMode(item) {
 
 function toolEditor(row, path, local, saved, auto, item, service) {
   const prefix = auto ? "auto-" : "";
+  if (item?.local_mode === "deny") {
+    row.append(hostLock(item));
+    service?.tools.push({update: () => "deny", defaults() {}});
+    // Keep an existing grant dormant when the owner edits another tool.
+    // The owner can still revoke it without relaxing the host policy.
+    if (!saved || auto !== saved.startsWith("auto-")) return () => null;
+    const remove = check(row, "Remove saved " + (saved.endsWith("ask") ? "Ask" :
+      saved.endsWith("x") ? "Allow" : "default"), false);
+    return () => remove.checked || (["auto-safe", "auto-unsafe"].includes(saved) && !service.trusted()) ? null : saved;
+  }
   const select = element("select", "");
   select.setAttribute("aria-label", "Key permission for " + path);
   for (const mode of ["deny", "ask", "allow"]) {
@@ -777,7 +813,7 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
     const box = check(group, name, granted);
     box.name = "hosts";
     box.value = host.id;
-    box.parentElement.append(element("small", host.online ? "Online" : "Offline"));
+    box.parentElement.append(element("small", host.online ? "Online" : "Offline", host.online ? "status online" : "status"));
     const body = element("div", "");
     const modes = element("div", "", "modes");
     modes.setAttribute("role", "radiogroup");

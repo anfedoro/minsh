@@ -396,6 +396,20 @@ func TestRediscoverOneService(t *testing.T) {
 	}
 	first := a.session
 	saved := a.observed.Load()
+	const blocked = "sample.mcp/bin/forbidden"
+	var locked object
+	for _, row := range e.Inventory()["resources"].([]object) {
+		if row["path"] == blocked {
+			locked = row
+		}
+	}
+	if locked["available"] != true || locked["local_mode"] != "deny" || locked["host_restriction"] != "allow_tools" ||
+		locked["description"] != nil || locked["risk"] != nil {
+		t.Fatal("expected a display-only tool outside the host list", locked)
+	}
+	if r := e.ExecuteScoped(ctx, "key", "/demo.host/"+blocked+" --query x", map[string]string{blocked: "x"}); !r.IsError {
+		t.Fatal("a key cannot grant an unlisted tool")
+	}
 	if err := os.WriteFile(counter+".missing", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +531,8 @@ tool_modes={forbidden="deny"}`, 1)
 	}
 	rows := e.Inventory()["resources"].([]object)
 	if len(rows) != 4 || rows[1]["discovery"] != "auto" || rows[1]["catalog"] != "ready" ||
-		rows[2]["local_mode"] != "deny" || rows[3]["description"] != "Lookup" || rows[3]["available"] != true {
+		rows[2]["local_mode"] != "deny" || rows[2]["host_restriction"] != "tool_modes" ||
+		rows[3]["description"] != "Lookup" || rows[3]["available"] != true {
 		t.Fatal(rows)
 	}
 	const target = "sample.mcp/bin/search"
