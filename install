@@ -13,12 +13,12 @@ case "$#:${1-}" in
   1:--update) stage=update ;;
   *) fail "Use --setup, --stage or --update." ;;
 esac
-base=https://github.com/anfedoro/minsh/releases/download/client-v0.3.5
+base=https://github.com/anfedoro/minsh/releases/download/client-v0.3.6
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) name=minsh-linux-amd64; pin=92eccede6f3e00ff80eeb417face008cbd56fc180c5b5683fde1b4828dae9c08 ;;
-  Linux-aarch64|Linux-arm64) name=minsh-linux-arm64; pin=e5ffb081cd22c60bb7c1e012bd03135e3687d560acdf0d8d2e7b263ea29f8178 ;;
-  Darwin-x86_64) name=minsh-darwin-amd64; pin=21d407814085cdfaef189fdcacc74297c4e8737c837dcb4b0f89cea54368541f ;;
-  Darwin-arm64) name=minsh-darwin-arm64; pin=4f39ebe1ce16175ff7f08b75d353fbe2fd2cea2d760295504dab53c554e0fa7b ;;
+  Linux-x86_64) name=minsh-linux-amd64; pin=6bbd803c35e928c6d428f7a264e4d7537fc1d949c9b0b164864b1b1e49b7e3c7 ;;
+  Linux-aarch64|Linux-arm64) name=minsh-linux-arm64; pin=f33f4388f8ed7ab7521c86d78d906c439e92bfcf06d7a3fb212b09b48002e41e ;;
+  Darwin-x86_64) name=minsh-darwin-amd64; pin=ff067e6a6ac6d02744e4d1852ce30c4528612939bbf3d1be339ed61af566d3b1 ;;
+  Darwin-arm64) name=minsh-darwin-arm64; pin=3855f8cdac75b8fb24eda99dbe1b65d90f5730cdc73a28d0ee37aac83e3272ed ;;
   *) fail "Unsupported platform. Use Linux or macOS on x64 or ARM64." ;;
 esac
 dest=$HOME/.local/bin
@@ -108,12 +108,12 @@ exit 0
     }
     $update = $args.Count -eq 1 -and $args[0] -eq '--update'
     $stage = $args.Count -eq 1 -and $args[0] -eq '--stage'
-    $base = 'https://github.com/anfedoro/minsh/releases/download/client-v0.3.5'
+    $base = 'https://github.com/anfedoro/minsh/releases/download/client-v0.3.6'
     $arch = $env:PROCESSOR_ARCHITEW6432
     if (!$arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
     switch ($arch) {
-        'AMD64' { $name = 'minsh-windows-amd64.exe'; $pin = '0ee15cf92db3ebeef58fad632c3f7232c492dbee09b689c2ff0f28ea2ed8b4ba' }
-        'ARM64' { $name = 'minsh-windows-arm64.exe'; $pin = '38a3c2ed3cd6e1ecb22e5087bd2064d44f31b5a039ba0d217bef449f2e86a372' }
+        'AMD64' { $name = 'minsh-windows-amd64.exe'; $pin = '18f6e29c9c51cf5fc6917e7f63341eadf06babe9559c9be7505a3667a79cb00b' }
+        'ARM64' { $name = 'minsh-windows-arm64.exe'; $pin = '68f234897db56621e2b7b7694775783ff26c4e7853b3f50fc050383f20b868fd' }
         default { throw 'Unsupported Windows platform. Use x64 or ARM64.' }
     }
     $profileDir = Join-Path $env:LOCALAPPDATA 'minsh'
