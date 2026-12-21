@@ -86,7 +86,8 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         data = await state(client)
         resources = [
             dict(kind="filesystem", path="home", mode="lrsip"),
-            dict(kind="mcp", path="test.mcp", discovery="auto", catalog="ready", provider_id="a"*64),
+            dict(kind="mcp", path="test.mcp", discovery="auto", catalog="ready",
+                 rediscover=True, provider_id="a"*64),
         ]
         for risk in ("safe", "unsafe", "harmful", "unknown"):
             resources.append(dict(kind="tool", discovery="auto", risk=risk,
@@ -96,6 +97,7 @@ async def test_custom_starts_from_service_defaults(tmp_path):
                               inventory=dict(resources=resources))]
         data["keys"] = [dict(id="key", label="Test", hosts=["host"], rules={}, trusted_hosts=[])]
         saved = []
+        restored = []
 
         async def route(r):
             url = httpx.URL(r.request.url)
@@ -104,6 +106,9 @@ async def test_custom_starts_from_service_defaults(tmp_path):
             elif url.path == "/admin/grant-hosts":
                 saved.append(r.request.post_data_json)
                 data["keys"][0].update(saved[-1])
+                await r.fulfill(json={})
+            elif url.path == "/admin/restore-service":
+                restored.append(r.request.post_data_json)
                 await r.fulfill(json={})
             else:
                 asset = await client.get(url.path)
@@ -129,6 +134,23 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         assert saved[0]["rules"] == {"host": {"home": "lrsip", "test.mcp/bin/unsafe": "auto-unsafe"}}
         assert saved[0]["trusted_mcp"] == {"host": {"test.mcp": "a"*64}}
         await key.get_by_text("0 allowed · 1 ask · 3 denied").wait_for()
+        await key.locator(".discovered summary").click()
+        reset = key.get_by_role("button", name="Restore defaults for test.mcp on demo.host")
+        warnings = []
+        async def cancel_reset(dialog):
+            warnings.append(dialog.message)
+            await dialog.dismiss()
+
+        page.once("dialog", cancel_reset)
+        await reset.click()
+        assert "safe · Deny → Allow" in warnings[0] and "all keys" in warnings[0]
+        assert not restored
+        page.once("dialog", lambda dialog: dialog.accept())
+        await reset.click()
+        await page.get_by_text("Defaults restored for", exact=False).wait_for()
+        assert len(bytes.fromhex(restored[0].pop("operation"))) == 16
+        assert restored == [{"key": "key", "id": "host", "service": "test.mcp"}]
+        assert len(saved) == 1
         await browser.close()
 
 

@@ -364,6 +364,87 @@ func TestServiceDefaults(t *testing.T) {
 	}
 }
 
+func TestRediscoverOneService(t *testing.T) {
+	p, _, counter := fixture(t)
+	raw, err := os.ReadFile(p.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, mount, _ := strings.Cut(string(raw), "name=\"sample\"")
+	auto := strings.Replace(mount, `allow_tools=["search"]`, `discovery="auto"`, 1)
+	cfg := string(raw) + "\n[[mounts]]\nname=\"second\"" + auto
+	if err := os.WriteFile(p.ConfigPath, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := t.Context()
+	for _, name := range []string{"docs", "missing.mcp", "sample.mcp/bin/search"} {
+		if got := e.Rediscover(ctx, name, func(object) bool { return true }); got != "unavailable" {
+			t.Fatal(name, got)
+		}
+	}
+	e.discover(ctx, true)
+	a, b := e.volumes["sample.mcp"].svc, e.volumes["second.mcp"].svc
+	other := b.session
+	accept := func(object) bool { return true }
+	if got := e.Rediscover(ctx, "sample.mcp", accept); got != "ready" || a.session == nil || b.session != other {
+		t.Fatal("manual service discovery", got)
+	}
+	first := a.session
+	saved := a.observed.Load()
+	if err := os.WriteFile(counter+".missing", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Rediscover(ctx, "sample.mcp", accept); got != "failed" || a.session != first || a.observed.Load() != saved {
+		t.Fatal("incomplete catalog replaced the working provider", got)
+	}
+	if err := os.Remove(counter + ".missing"); err != nil {
+		t.Fatal(err)
+	}
+	if !b.inUse.TryAcquire(1) {
+		t.Fatal("expected free service")
+	}
+	timeout, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer stop()
+	got := e.Rediscover(timeout, "second.mcp", accept)
+	b.inUse.Release(1)
+	if got != "busy" || b.session != other {
+		t.Fatal("busy session was interrupted", got)
+	}
+	previous := b.observed.Load()
+	stale := e.ForRequest(nil)
+	if got := e.Rediscover(ctx, "second.mcp", func(preview object) bool {
+		if b.inUse.TryAcquire(1) {
+			t.Fatal("target service admitted a reader")
+		}
+		if _, err := a.snapshot(ctx); err != nil {
+			t.Fatal("sibling blocked", err)
+		}
+		if e.ForRequest([]string{"second.mcp"}).volumes["second.mcp"] != nil {
+			t.Fatal("held service visible")
+		}
+		return false
+	}); got != "aborted" || previous != b.observed.Load() || b.session != other {
+		t.Fatal("failed rollback", got)
+	}
+	if got := e.Rediscover(ctx, "second.mcp", accept); got != "ready" || b.session != other || a.session != first {
+		t.Fatal("automatic service discovery", got)
+	}
+	if _, err := stale.volumes["second.mcp"].prepareTool(ctx, command{}, e.current, "allow"); err != changed {
+		t.Fatal("old grant survived reset", err)
+	}
+	if _, err := os.Stat(counter); !os.IsNotExist(err) {
+		t.Fatal("discovery must never call a tool")
+	}
+	if r := e.ForRequest(nil).Execute(ctx, "who", "/demo.host/sample.mcp/bin/search --query test"); r.IsError || a.session != first {
+		t.Fatal("original session no longer usable")
+	}
+}
+
 func TestTrustedDiscovery(t *testing.T) {
 	p, _, counter := fixture(t)
 	raw, err := os.ReadFile(p.ConfigPath)

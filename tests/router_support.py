@@ -40,6 +40,9 @@ class Grants:
             else {}
         )
 
+    async def pending_catalogs(self, connector):
+        return {}
+
     async def assign_alias(self, connector, name):
         return "dev.host"
 

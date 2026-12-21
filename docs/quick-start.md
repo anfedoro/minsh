@@ -4,7 +4,7 @@ Check a supplier's invoice against a bank export using one MCP connection.
 Then leave only **List** on the bank export's host and ask again.
 Can the agent still verify the payment if it can see only the file name?
 
-This exercise uses MINSH 0.3.3 and fictional data from the
+This exercise uses MINSH 0.3.4 and fictional data from the
 [payment demo](../README.md#what-the-agent-sees). Two small files stand in
 for the scan and bank service. No bank account or external MCP program is
 required. The server, client connections and access checks are real.
@@ -31,9 +31,9 @@ Stop if a command fails.
 ```sh
 port=3600
 trial=$(mktemp -d "$HOME/minsh-trial-XXXXXXXX") && cd "$trial" && pwd
-curl -fsSLo compose.yaml https://raw.githubusercontent.com/anfedoro/minsh/v0.3.3/compose.yaml
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/anfedoro/minsh/v0.3.4/compose.yaml
 printf '%s\n' "COMPOSE_PROJECT_NAME=$(basename "$trial" | tr '[:upper:]' '[:lower:]')" \
-  'MINSH_IMAGE=ghcr.io/anfedoro/minsh-server:0.3.3' \
+  'MINSH_IMAGE=ghcr.io/anfedoro/minsh-server:0.3.4' \
   "MINSH_PORT=$port" "MINSH_PUBLIC_BASE_URL=http://localhost:$port" > .env
 docker compose pull server
 docker compose run --rm --pull never admin init
@@ -81,7 +81,7 @@ temporary profile for the binary, config and credentials. It assumes
 direct internet access and the standard Linux system paths.
 
 ```sh
-script=$(curl -fsSL https://github.com/anfedoro/minsh/releases/download/client-v0.3.3/install) &&
+script=$(curl -fsSL https://github.com/anfedoro/minsh/releases/download/client-v0.3.4/install) &&
   env -i HOME="${profile:?Create the profile first}" PATH=/usr/bin:/bin LANG=C.UTF-8 sh -c "$script"
 ```
 
@@ -118,7 +118,7 @@ Set `MODEL_API_KEY` separately
 if your model requires authentication.
 
 ```bash
-curl -fsSLo verify.py https://raw.githubusercontent.com/anfedoro/minsh/v0.3.3/tools/minsh-verify/verify.py
+curl -fsSLo verify.py https://raw.githubusercontent.com/anfedoro/minsh/v0.3.4/tools/minsh-verify/verify.py
 model_url=http://127.0.0.1:8000/v1
 model_id=Qwen4-35B-A3B
 endpoint=http://localhost:3600/mcp

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.4
+
+- **Rediscover one MCP service** from Hosts using its existing session.
+  Active calls can finish. New calls wait for a fresh permissions check
+  while other services stay available. Requires an updated server and client.
+- **Restore defaults** for a single service under a key's saved Custom access.
+  The console asks for confirmation before replacing tool overrides. The
+  client verifies the catalog first. If activation cannot be confirmed after
+  saving, calls stay blocked until the catalog matches the saved decision.
+
 ## 0.3.3
 
 - **MCP service defaults.** In **API & Permissions**, choose which discovered

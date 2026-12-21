@@ -1,6 +1,8 @@
 """Exercise client maintenance through the owner console and actual tunnel."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
 
@@ -25,7 +27,8 @@ def test_update_status_is_bounded():
     assert update.snapshot()["status"] == "timeout"
 
 
-def test_owner_updates_one_live_client(tmp_path):
+@contextmanager
+def enrolled_host(tmp_path):
     path = str(tmp_path / "db")
     app = create_app(Settings(database_path=path))
     devices = DeviceStore(path)
@@ -34,6 +37,8 @@ def test_owner_updates_one_live_client(tmp_path):
             return client.post("/admin/" + action, json=data)
 
         assert post("check-client", id="a").status_code == 401
+        assert post("restore-service", id="a").status_code == 401
+        assert post("rediscover", id="a").status_code == 401
         url, _ = asyncio.run(OwnerStore(path, ORIGIN).bootstrap())
         link = url.split("#")[1]
         step = post("begin", link=link, purpose="setup", label="Owner").json()
@@ -49,11 +54,17 @@ def test_owner_updates_one_live_client(tmp_path):
         endpoint = f"/v1/tunnels/{host.tunnel_id}/ws"
         headers = {"Authorization": "Bearer " + token}
         hello = {"v": 3, "type": "hello", "device": {"name": "Laptop"}, "permissions": 2}
+        yield client, post, uid, endpoint, headers, hello
+
+
+def test_owner_updates_one_live_client(tmp_path):
+    with enrolled_host(tmp_path) as (client, post, uid, endpoint, headers, hello):
         with client.websocket_connect(endpoint, headers=headers) as ws:
             ws.send_json(hello)
             assert ws.receive_json()["type"] == "ready"
             assert post("client-status", id=uid).json()["status"] == "legacy"
             assert post("check-client", id=uid).status_code == 409
+            assert post("rediscover", id=uid, service="old.mcp").status_code == 409
 
         with client.websocket_connect(endpoint, headers=headers) as ws:
             ws.send_json(dict(hello, client={"version": "0.2.0", "updates": 1}))
@@ -79,3 +90,98 @@ def test_owner_updates_one_live_client(tmp_path):
             assert post("update-client", id=uid, version="1.0.0").status_code == 409
             assert post("revoke-host", id=uid).is_success
             assert post("check-client", id=uid).status_code == 404
+
+
+def test_rediscover_and_restore_one_service(tmp_path):
+    with enrolled_host(tmp_path) as (client, post, uid, endpoint, headers, hello):
+        name, pin = "one.mcp", "a" * 64
+        inventory = dict(os="linux", arch="amd64", resources=[
+            dict(kind="mcp", path=name, discovery="auto", catalog="ready",
+                 provider_id=pin, rediscover=True, staged=True, revision="b"*64),
+            dict(kind="mcp", path="two.mcp", rediscover=True),
+        ])
+        with client.websocket_connect(endpoint, headers=headers) as ws, ThreadPoolExecutor(1) as pool:
+            ws.send_json(dict(hello, inventory=inventory))
+            assert ws.receive_json()["type"] == "ready"
+            original = {"docs": "lr", "one.mcp/bin/remove": "auto-x", "two.mcp/bin/get": "ask"}
+            for label in ("First", "Second"):
+                assert post("create-key", label=label, hosts=[uid], rules={uid: original},
+                            trusted_mcp={uid: {name: pin}}).is_success
+
+            def keys():
+                return {k["label"]: k for k in client.get("/admin/state").json()["keys"]}
+
+            key = keys()["First"]["id"]
+            assert post("rediscover", id=uid, service="docs").status_code == 409
+            assert post("restore-service", id=uid, service=name, key="unknown").status_code == 409
+
+            def refresh(status, *, reset=True, concurrent=False, operation=None):
+                args = dict(id=uid, service=name)
+                if operation:
+                    args["operation"] = operation
+                if reset:
+                    args["key"] = key
+                task = pool.submit(post, "restore-service" if reset else "rediscover", **args)
+                frame = ws.receive_json()
+                assert frame == {"type": "rediscover", "id": frame["id"], "target": name}
+                if concurrent:
+                    assert post("grant-hosts", id=key, hosts=[uid], rules={uid: {}}).is_success
+                if status == "ready":
+                    inventory["resources"][0]["revision"] = frame["id"] * 2
+                    ws.send_json(dict(type="rediscover_prepared", id=frame["id"], inventory=inventory))
+                    decision = ws.receive_json()
+                    assert decision == dict(type="rediscover_decision", id=frame["id"], accepted=not concurrent)
+                    if not concurrent:
+                        ws.send_json(dict(type="invalidate", version=frame["id"] * 2, inventory=inventory))
+                ws.send_json(dict(type="rediscover_result", id=frame["id"], status=status))
+                return task.result(5).status_code
+
+            for tool, risk in [("read", "safe"), ("add", "unsafe"), ("remove", "harmful")]:
+                inventory["resources"].append(dict(kind="tool", path=name + "/bin/" + tool,
+                    mode="x", available=True, local_mode="allow", risk=risk))
+            assert refresh("busy") == refresh("failed") == 409
+            assert refresh("ready", reset=False) == 200
+            assert keys()["First"]["rules"][uid] == original
+            assert refresh("ready", operation="a"*32) == 200
+            assert post("restore-service", id=uid, service=name, key=key, operation="a"*32).is_success
+            assert sum(h["action"] == "restore-service" for h in client.get("/admin/state").json()["history"]) == 1
+            assert keys()["First"]["rules"][uid] == {
+                "docs": "lr", "two.mcp/bin/get": "ask",
+                "one.mcp/bin/read": "auto-safe", "one.mcp/bin/add": "auto-unsafe",
+            }
+            assert refresh("ready", concurrent=True) == 409
+            assert keys()["First"]["rules"][uid] == {}
+            assert keys()["Second"]["rules"][uid] == original
+
+
+def test_lost_activation_requires_matching_catalog(tmp_path):
+    from minsh_server.storage import ApiKeyStore
+
+    with enrolled_host(tmp_path) as (client, post, uid, endpoint, headers, hello):
+        service = "one.mcp"
+        before = dict(kind="mcp", path=service, rediscover=True, staged=True, revision="a"*64)
+        candidate = dict(before, revision="b"*64)
+        inventory = dict(os="linux", arch="amd64", resources=[before])
+        updated = dict(inventory, resources=[candidate])
+        with ThreadPoolExecutor(1) as pool:
+            with client.websocket_connect(endpoint, headers=headers) as ws:
+                ws.send_json(dict(hello, inventory=inventory))
+                assert ws.receive_json()["type"] == "ready"
+                task = pool.submit(post, "rediscover", id=uid, service=service)
+                frame = ws.receive_json()
+                ws.send_json(dict(type="rediscover_prepared", id=frame["id"], inventory=updated))
+                assert ws.receive_json()["accepted"]
+                # Disconnect between the durable decision and the client acknowledgement.
+            assert task.result(5).status_code == 409
+        store = ApiKeyStore(str(tmp_path / "db"))
+        assert asyncio.run(store.pending_catalogs(uid)) == {service: (frame["id"], "b"*64)}
+        cookies = client.cookies
+    # Recreate the application and all channel state against the same database.
+    app = create_app(Settings(database_path=str(tmp_path / "db")))
+    with TestClient(app, base_url=ORIGIN, headers=HEADERS, cookies=cookies) as client:
+        for view, expected in [(inventory, [service]), (updated, [])]:
+            with client.websocket_connect(endpoint, headers=headers) as ws:
+                ws.send_json(dict(hello, inventory=view))
+                assert ws.receive_json()["type"] == "ready"
+                assert client.get("/admin/state").json()["hosts"][0]["recovery"] == expected
+        assert not asyncio.run(store.pending_catalogs(uid))

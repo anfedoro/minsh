@@ -17,6 +17,7 @@ type volume struct {
 	model.Mount
 	grant     map[string]string
 	inherited *observedCatalog
+	admission *uint64
 	fs        *filesystem.Service
 	svc       *service
 }

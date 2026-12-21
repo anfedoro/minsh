@@ -148,6 +148,29 @@ class ApiKeyStore:
                     principal TEXT NOT NULL, created TEXT NOT NULL, action TEXT NOT NULL,
                     target TEXT NOT NULL, host TEXT NOT NULL)""")
 
+            await connection.execute("""
+                CREATE TABLE IF NOT EXISTS minsh_discoveries (
+                    operation TEXT PRIMARY KEY, connector_id TEXT NOT NULL, service TEXT NOT NULL,
+                    key_id TEXT NOT NULL, previous_grant TEXT, previous_revision TEXT,
+                    revision TEXT, state TEXT NOT NULL, created TEXT NOT NULL)""")
+            await connection.execute("""
+                CREATE INDEX IF NOT EXISTS minsh_discovery_state
+                ON minsh_discoveries(connector_id,state)""")
+            # A prepared catalog lives only on the lost connection. No grant
+            # was written unless this record also reached committed.
+            await connection.execute("UPDATE minsh_discoveries SET state='aborted' WHERE state='preparing'")
+
+    async def pending_catalogs(self, connector_id):
+        async with await self._connect() as db:
+            cursor = await db.execute("""SELECT service, operation, revision FROM minsh_discoveries
+                WHERE connector_id=? AND state='committed'""", (connector_id,))
+            return {r["service"]: (r["operation"], r["revision"]) for r in await cursor.fetchall()}
+
+    async def confirm_catalog(self, operation):
+        async with await self._connect() as db:
+            await db.execute("""UPDATE minsh_discoveries SET state='applied'
+                WHERE operation=? AND state='committed'""", (operation,))
+
     async def count_service(self, connector_id: str, service: str, outcome: str) -> None:
         async with await self._connect() as db:
             await db.execute("""

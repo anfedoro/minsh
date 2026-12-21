@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/semaphore"
 	"minsh/client/internal/config"
 	"minsh/client/internal/model"
 	"minsh/client/internal/supervisor"
@@ -29,6 +30,7 @@ type catalog struct {
 	instructions string
 	revision     [32]byte
 	session      *mcp.ClientSession
+	preview      *observedCatalog
 }
 
 type observedCatalog struct {
@@ -40,15 +42,25 @@ type observedCatalog struct {
 }
 
 type service struct {
-	generation atomic.Uint64
-	observed   atomic.Pointer[observedCatalog]
-	last       [32]byte
-	policy     *supervisor.Endpoint
-	mu         sync.Mutex
-	mount      model.Mount
-	session    *mcp.ClientSession
-	hints      *catalogHints
-	provider   string
+	publication sync.Mutex
+	generation  atomic.Uint64
+	observed    atomic.Pointer[observedCatalog]
+	last        [32]byte
+	policy      *supervisor.Endpoint
+	inUse       *semaphore.Weighted
+	epoch       atomic.Uint64
+	mu          sync.Mutex
+	mount       model.Mount
+	session     *mcp.ClientSession
+	hints       *catalogHints
+	provider    string
+}
+
+// A writer takes every permit. Once queued it cannot be starved by new calls.
+const allCalls = 1 << 30
+
+func newService(m model.Mount, policy *supervisor.Endpoint) *service {
+	return &service{mount: m, policy: policy, inUse: semaphore.NewWeighted(allCalls)}
 }
 
 func classifyPage(raw []byte) map[string]string {
@@ -123,12 +135,66 @@ func (s *service) disconnectLocked() {
 
 // Fetch a fresh snapshot for every discovery and invocation. A disconnected
 // session may be reopened on the next request, never by replaying the call.
-func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
+func (s *service) snapshot(ctx context.Context) (*catalog, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.mount.Discovery == "auto" {
-		// Publish failures under the same lock as successes, so a failed poll
-		// cannot overwrite a newer successful listing from a concurrent call.
+	return s.snapshotLocked(ctx, false)
+}
+
+// Drain this service only. The existing session remains the sole owner of
+// stdio. Keep the candidate private until the server has committed its rules.
+func (e *Engine) Rediscover(ctx context.Context, name string, decide func(map[string]any) bool) string {
+	v := e.volumes[name]
+	if v == nil || v.svc == nil || v.svc.policy != nil || !e.current() || decide == nil {
+		return "unavailable"
+	}
+	s := v.svc
+	drain, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if s.inUse.Acquire(drain, allCalls) != nil {
+		return "busy"
+	}
+	defer s.inUse.Release(allCalls)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return "failed"
+	}
+	// Fence workers already scheduled with an old grant, even if the
+	// connection drops after the server makes its decision.
+	s.epoch.Add(1)
+	generation := s.generation.Load()
+	opened := s.session == nil
+	committed := false
+	defer func() {
+		if !committed && opened && s.session != nil {
+			s.session.Close()
+			s.session = nil
+		}
+	}()
+	cat, err := s.snapshotLocked(ctx, true)
+	if err != nil || validateCatalog(v.Mount, cat) != nil || !e.current() || generation != s.generation.Load() {
+		return "failed"
+	}
+	preview := e.inventory(name, cat.preview)
+	if preview["truncated"] == true || ctx.Err() != nil || !decide(preview) {
+		return "aborted"
+	}
+	s.publication.Lock()
+	defer s.publication.Unlock()
+	if ctx.Err() != nil || !e.current() || generation != s.generation.Load() {
+		return "changed"
+	}
+	s.last = cat.revision
+	s.observed.Store(cat.preview)
+	s.generation.Add(1)
+	committed = true
+	return "ready"
+}
+
+func (s *service) snapshotLocked(ctx context.Context, stage bool) (result *catalog, err error) {
+	if !stage && s.mount.Discovery == "auto" {
+		// Publish failures under the same lock as successes.
 		defer func() {
 			if err != nil && err != changed {
 				if seen := s.observed.Load(); seen == nil || !seen.failed {
@@ -161,7 +227,12 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 			cmd.Env = append(cmd.Env, "HOME="+h)
 		}
 		client := mcp.NewClient(&mcp.Implementation{Name: "minsh", Version: "1"}, &mcp.ClientOptions{
-			ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { s.observed.Store(nil); s.generation.Add(1) },
+			ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
+				s.publication.Lock()
+				defer s.publication.Unlock()
+				s.observed.Store(nil)
+				s.generation.Add(1)
+			},
 		})
 		if s.mount.Discovery == "auto" {
 			s.hints = &catalogHints{}
@@ -183,7 +254,9 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 	for page := 0; page < 64; page++ {
 		list, err := s.session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil || list == nil {
-			s.disconnectLocked()
+			if !stage || errors.Is(err, io.EOF) || errors.Is(err, mcp.ErrConnectionClosed) {
+				s.disconnectLocked()
+			}
 			return nil, downstream
 		}
 		b, e := json.Marshal(list)
@@ -230,11 +303,13 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 			if err != nil {
 				return nil, downstream
 			}
+			s.publication.Lock()
+			defer s.publication.Unlock()
 			if s.generation.Load() != generation {
 				return nil, changed
 			}
 			cat.revision = sha256.Sum256(b)
-			if seen := s.observed.Load(); s.last != cat.revision || seen == nil || seen.failed {
+			if seen := s.observed.Load(); stage || s.last != cat.revision || seen == nil || seen.failed {
 				names := make(map[string]string, len(cat.tools))
 				for name, tool := range cat.tools {
 					desc := ""
@@ -244,7 +319,11 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 					}
 					names[name] = desc
 				}
-				s.observed.Store(&observedCatalog{tools: names, risks: risks, provider: s.provider, revision: cat.revision})
+				cat.preview = &observedCatalog{tools: names, risks: risks, provider: s.provider, revision: cat.revision}
+				if stage {
+					return cat, nil
+				}
+				s.observed.Store(cat.preview)
 				s.last = cat.revision
 				s.generation.Add(1)
 			}
@@ -345,20 +424,27 @@ func CheckProvider(ctx context.Context, mount model.Mount) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := validateCatalog(mount, cat); err != nil {
+		return 0, err
+	}
+	return len(cat.tools), nil
+}
+
+func validateCatalog(mount model.Mount, cat *catalog) error {
 	expected := make(map[string]bool)
 	for _, name := range mount.AllowTools {
 		expected[name] = true
 	}
 	for _, tool := range cat.tools {
 		if _, _, err := inputSchema(tool); err != nil {
-			return 0, err
+			return err
 		}
 		delete(expected, tool.Name)
 	}
 	if len(expected) != 0 {
-		return 0, fmt.Errorf("catalog missing %d allowed tool(s)", len(expected))
+		return fmt.Errorf("catalog missing %d allowed tool(s)", len(expected))
 	}
-	return len(cat.tools), nil
+	return nil
 }
 
 func inputSchema(t *mcp.Tool) (*jsonschema.Schema, *jsonschema.Resolved, error) {
@@ -473,6 +559,13 @@ func (v *volume) snapshot(ctx context.Context) (*catalog, error) {
 
 func (v *volume) prepareTool(ctx context.Context, c command, current func() bool, mode string) (func(context.Context) (*result, error), error) {
 	s := v.svc
+	if err := s.inUse.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
+	defer s.inUse.Release(1)
+	if v.admission != nil && *v.admission != s.epoch.Load() {
+		return nil, changed
+	}
 	cat, e := v.snapshot(ctx)
 	if e != nil {
 		return nil, e
@@ -489,7 +582,7 @@ func (v *volume) prepareTool(ctx context.Context, c command, current func() bool
 	if e != nil {
 		return nil, e
 	}
-	// No provider lock is held during the dialog. Revalidate before issuing
+	// Other calls can continue during the dialog. Revalidate before issuing
 	// even a background job ID, and again when the operation actually runs.
 	generation := s.generation.Load()
 	if mode == "ask" {
@@ -505,6 +598,13 @@ func (v *volume) prepareTool(ctx context.Context, c command, current func() bool
 		return nil, unavailable
 	}
 	return func(ctx context.Context) (*result, error) {
+		if err := s.inUse.Acquire(ctx, 1); err != nil {
+			return nil, err
+		}
+		defer s.inUse.Release(1)
+		if v.admission != nil && *v.admission != s.epoch.Load() {
+			return nil, changed
+		}
 		fresh, e := s.snapshot(ctx)
 		if e != nil {
 			return nil, e

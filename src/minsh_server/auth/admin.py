@@ -1,7 +1,11 @@
 """Same-origin owner console, independent of MCP and tunnel credentials."""
 
+import asyncio
 import json
 import re
+import secrets
+from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -10,6 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from minsh_server import __version__
 from minsh_server.events import mount_events
 from minsh_server.limits import EnrollmentRateLimiter
+from minsh_server.router import console_inventory
 from minsh_server.storage import _digest, _now
 
 from .owner import OwnerStore, one, rows
@@ -105,6 +110,154 @@ def provider_grants(data, authorized, existing, router):
                     raise HTTPException(400, "Refresh and review the current MCP service before trusting it.")
         result[host] = json.dumps(pins, sort_keys=True, separators=(",", ":"))
     return result
+
+
+def service_info(channel, name):
+    for item in (channel.inventory or {}).get("resources", []):
+        if item["kind"] == "mcp" and item["path"] == name and item.get("rediscover"):
+            return item
+    raise HTTPException(409, "Service unavailable. Refresh Hosts or update the client.")
+
+
+async def rediscover(router, owners, cookie, principal, host, channel, target, name, key, grant, token):
+    previous = service_info(channel, name)
+    scope = (target, name)
+    if scope in router.holds or channel.discoveries or channel.update.snapshot()["status"] in ("installing", "restarting"):
+        raise HTTPException(409, "Maintenance in progress. Try again later.")
+    gate = router.holds[scope] = asyncio.Event()
+    queue = channel.discoveries[token] = asyncio.Queue(2)
+    recovery = router.recovery.setdefault(target, {})
+    action = "restore-service" if key else "rediscover"
+    prepared = committed = started = False
+
+    async def send(kind, **fields):
+        async with asyncio.timeout(5), channel.sending:
+            if router.current(host) is not channel:
+                raise RuntimeError("Host reconnected")
+            await channel.socket.send_json({"type": kind, "id": token, **fields})
+
+    try:
+        # Journal intent before contacting the client. Never hold SQLite over a network wait.
+        async with owners.transaction() as db:
+            prior = await one(db, "SELECT * FROM minsh_discoveries WHERE operation=?", (token,))
+            if prior:
+                if (prior["connector_id"], prior["service"], prior["key_id"], prior["state"]) == (
+                        target, name, key, "applied"):
+                    return
+                raise HTTPException(409, "This operation already ran. Refresh to see its status.")
+            await db.execute("""INSERT INTO minsh_discoveries VALUES(?,?,?,?,?,?,NULL,'preparing',?)""",
+                             (token, target, name, key, grant["grant_id"] if grant else None,
+                              previous.get("revision"), _now().isoformat()))
+            await db.execute("""DELETE FROM minsh_discoveries WHERE state IN ('applied','aborted','superseded')
+                AND julianday(created) < julianday('now','-7 days')""")
+        started = True
+        await send("rediscover", target=name)
+        reply = await asyncio.wait_for(queue.get(), 35)
+        if reply.get("status") == "busy":
+            raise HTTPException(409, "Service busy. Try again after its current call finishes.")
+        if reply.get("type") != "rediscover_prepared":
+            raise HTTPException(409, "Could not refresh this service. Permissions unchanged.")
+        prepared = True
+        preview = replace(channel, inventory=console_inventory(reply.get("inventory")))
+        candidate = service_info(preview, name)
+        revision = candidate.get("revision")
+        if (not revision or candidate.get("discovery") != previous.get("discovery")
+                or candidate.get("catalog", "ready") != "ready"
+                or service_info(channel, name).get("revision") != previous.get("revision")):
+            raise HTTPException(409, "The catalog changed during discovery. Refresh and retry.")
+        if name in recovery and recovery[name][1] != revision and not key:
+            raise HTTPException(409, "Catalog mismatch. Review the service and its permissions before restoring defaults.")
+
+        previous_version = channel.version
+        async with owners.transaction() as db:
+            current = await owners.session(db, cookie)
+            if not current or current[0] != principal:
+                raise HTTPException(401, "Please sign in again.")
+            if key:
+                rules = restored_rules(preview, name, grant)
+                changed = await db.execute(
+                    """UPDATE minsh_host_grants SET rules=?,
+                       grant_id=CASE WHEN rules=? THEN grant_id ELSE hex(randomblob(16)) END
+                       WHERE key_id=? AND connector_id=? AND grant_id=?
+                       AND EXISTS (SELECT 1 FROM minsh_auth_keys WHERE key_id=? AND revoked_at IS NULL)""",
+                    (rules, rules, key, target, grant["grant_id"], key),
+                )
+                if changed.rowcount != 1:
+                    raise HTTPException(409, "Permissions changed. Refresh and try again.")
+            await db.execute("""UPDATE minsh_discoveries SET state='superseded'
+                WHERE connector_id=? AND service=? AND state='committed'""", scope)
+            changed = await db.execute("""UPDATE minsh_discoveries SET state='committed',revision=?
+                WHERE operation=? AND state='preparing'""", (revision, token))
+            if changed.rowcount != 1:
+                raise HTTPException(409, "Refresh and try again.")
+            await db.execute("INSERT INTO minsh_access_history VALUES(?,?,?,?,?)",
+                             (principal, _now().isoformat(), action, key, target + " / " + name))
+            await db.execute("""DELETE FROM minsh_access_history WHERE rowid NOT IN
+                (SELECT rowid FROM minsh_access_history ORDER BY rowid DESC LIMIT 500)""")
+            if (router.current(host) is not channel or
+                    service_info(channel, name).get("revision") != previous.get("revision")):
+                raise HTTPException(409, "Host changed. Refresh and try again.")
+            # Install the fence before awaiting COMMIT. Cancellation during
+            # that await leaves the outcome unknown until SQLite is checked.
+            recovery[name] = (token, revision)
+        committed = True
+        await send("rediscover_decision", accepted=True)
+        result = await asyncio.wait_for(queue.get(), 10)
+        if (result.get("type") != "rediscover_result" or result.get("status") != "ready"
+                or router.current(host) is not channel or channel.version == previous_version or not channel.inventory
+                or not any(r["path"] == name and r.get("revision") == revision
+                           for r in channel.inventory["resources"])):
+            raise RuntimeError("Activation not confirmed")
+        await router.keys.confirm_catalog(token)
+        recovery.pop(name, None)
+    except (TimeoutError, OSError, RuntimeError) as exc:
+        detail = ("Settings saved. Service paused until its catalog is verified. Rediscover to retry."
+                  if committed else "Discovery not confirmed. Permissions unchanged.")
+        raise HTTPException(409, detail) from exc
+    finally:
+        try:
+            if started and not committed:
+                if prepared:
+                    with suppress(TimeoutError, RuntimeError, OSError):
+                        await send("rediscover_decision", accepted=False)
+                        await asyncio.wait_for(queue.get(), 5)
+                async with owners.transaction() as db:
+                    await db.execute("""UPDATE minsh_discoveries SET state='aborted'
+                        WHERE operation=? AND state='preparing'""", (token,))
+                if recovery.get(name, (None,))[0] == token:
+                    pending = await router.keys.pending_catalogs(target)
+                    if name in pending:
+                        recovery[name] = pending[name]
+                    else:
+                        recovery.pop(name, None)
+        finally:
+            channel.discoveries.pop(token, None)
+            router.holds.pop(scope, None)
+            gate.set()
+
+
+def restored_rules(channel, name, grant):
+    service = service_info(channel, name)
+    auto = service.get("discovery") == "auto"
+    pin = json.loads(grant["trusted_mcp"]).get(name)
+    if auto and (service.get("catalog") != "ready" or (pin and channel.providers().get(name) != pin)):
+        raise HTTPException(409, "Review the service identity and trust settings before restoring defaults.")
+    prefix = name + "/bin/"
+    rules = {path: mode for path, mode in json.loads(grant["rules"]).items()
+             if not path.startswith(prefix)}
+    for tool in channel.inventory["resources"]:
+        if tool["kind"] != "tool" or not tool["path"].startswith(prefix):
+            continue
+        if not tool.get("available"):
+            raise HTTPException(409, "Incomplete catalog. Permissions unchanged.")
+        if tool.get("local_mode") not in ("allow", "ask"):
+            continue
+        if auto:
+            if pin and tool.get("risk") in ("safe", "unsafe"):
+                rules[tool["path"]] = "auto-" + tool["risk"]
+        else:
+            rules[tool["path"]] = "x" if tool["local_mode"] == "allow" else "ask"
+    return encode_rules(rules)
 
 
 def mount_admin(
@@ -219,6 +372,7 @@ def mount_admin(
                 info = dict(host)
                 del info["tunnel_id"], info["credential_generation"]
                 info["inventory"] = channel.inventory if channel else None
+                info["recovery"] = sorted(router.recovery.get(host["id"], {})) if router else []
                 info["online"] = channel is not None
                 info["client"] = channel.update.snapshot() if channel else None
                 info["scoped"] = bool(channel and channel.permissions)
@@ -314,7 +468,8 @@ def mount_admin(
                 )
             return response
 
-        if action in ("client-status", "check-client", "update-client"):
+        discovery = action in ("rediscover", "restore-service")
+        if discovery or action in ("client-status", "check-client", "update-client"):
             requested = field(data, "version", 32) if action == "update-client" else ""
             if action == "update-client" and not requested:
                 raise HTTPException(400, "Select a client version.")
@@ -331,12 +486,28 @@ def mount_admin(
                 )
                 if not host:
                     raise HTTPException(404, "Active host not found.")
+                if action == "restore-service":
+                    key_id = field(data, "key")
+                    grant = await one(db, """SELECT grant_id,rules,trusted_mcp FROM minsh_host_grants
+                        JOIN minsh_auth_keys USING(key_id) WHERE connector_id=? AND key_id=?
+                        AND principal_id=? AND revoked_at IS NULL""", (target, key_id, session[0]))
+                    if not grant or grant["rules"] is None:
+                        raise HTTPException(409, "Refresh and select a key with saved custom access.")
             channel = router.current(host) if router else None
             if action == "client-status":
                 return JSONResponse(channel.update.snapshot() if channel else
                                     {"status": "offline"}, headers=HEADERS)
             if not channel:
                 raise HTTPException(409, "Host offline. Reconnect and try again.")
+            if discovery:
+                service = field(data, "service")
+                token = field(data, "operation", 32) or secrets.token_hex(16)
+                if not re.fullmatch("[0-9a-f]{32}", token):
+                    raise HTTPException(400, "Invalid operation ID.")
+                await rediscover(router, owners, cookie, session[0], host, channel, target, service,
+                                 key_id if action == "restore-service" else "",
+                                 grant if action == "restore-service" else None, token)
+                return JSONResponse({"ok": True}, headers=HEADERS)
             await channel.update.request(channel, requested)
             if requested:
                 async with owners.transaction() as db:

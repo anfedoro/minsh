@@ -14,6 +14,30 @@ import (
 	"minsh/client/internal/config"
 )
 
+// Capture admission in tunnel order, before scheduling the worker. Requests
+// spanning a reset must never invoke tools using their previous grant.
+func (e *Engine) ForRequest(held []string) *Engine {
+	view := *e
+	view.volumes = make(map[string]*volume, len(e.volumes))
+	view.automatic = nil
+	for name, v := range e.volumes {
+		if v.svc != nil {
+			if slices.Contains(held, name) {
+				continue
+			}
+			scoped := *v
+			epoch := v.svc.epoch.Load()
+			scoped.admission = &epoch
+			v = &scoped
+			if v.Discovery == "auto" {
+				view.automatic = append(view.automatic, v)
+			}
+		}
+		view.volumes[name] = v
+	}
+	return &view
+}
+
 // A restricted request gets a private view. Services, worker limits and job
 // storage remain shared; the grant cannot change their local ceilings.
 func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[string]string) *result {

@@ -194,7 +194,7 @@ def command_flags(op: list[str]) -> tuple[str, list[str]]:
     return flags, op[pos:]
 
 
-def route(line: str, event=None) -> str:
+def route(line: str, event=None, mount=None) -> str:
     pipeline = stages(line)
     if help_topic(pipeline):
         if event is not None:
@@ -258,6 +258,8 @@ def route(line: str, event=None) -> str:
         or any(p in (".", "..") for p in parts)
     ):
         raise ValueError
+    if mount is not None and len(parts) > 2:
+        mount.append(parts[2])
     return parts[1]
 
 
@@ -300,6 +302,11 @@ def console_inventory(data):
         if kind == "rule" and (not rel or resources.get(parent, {}).get("kind") != "filesystem"):
             return None
         row = resources[path] = {"path": path, "kind": kind, "mode": mode}
+        if kind == "mcp" and item.get("rediscover") is True and item.get("staged") is True:
+            row["rediscover"] = True
+            revision = item.get("revision")
+            if isinstance(revision, str) and re.fullmatch("[0-9a-f]{64}", revision):
+                row["revision"] = revision
         if kind == "mcp" and item.get("discovery") == "auto":
             row["discovery"] = "auto"
             status = item.get("catalog")
@@ -333,6 +340,7 @@ class Channel:
     metadata: dict = field(default_factory=dict)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
     update: ClientUpdate = field(default_factory=ClientUpdate)
+    discoveries: dict = field(default_factory=dict)
 
     def providers(self):
         if self.permissions != 2:
@@ -344,6 +352,9 @@ class Channel:
         }
 
     def retire(self):
+        for queue in self.discoveries.values():
+            if not queue.full():
+                queue.put_nowait({"status": "disconnected"})
         for future in self.pending.values():
             if not future.done():
                 future.set_result(None)
@@ -356,6 +367,22 @@ class Router:
         self.active = active
         self.settings = settings
         self.journal = None
+        # A new socket for the same host must not bypass an outstanding hold.
+        self.holds = {}
+        self.recovery = {}
+
+    async def reconcile(self, connector, channel):
+        pending = self.recovery.get(connector, {})
+        for item in (channel.inventory or {}).get("resources", []):
+            name = item["path"]
+            if name not in pending or (connector, name) in self.holds:
+                continue
+            operation, revision = pending[name]
+            if item.get("revision") == revision:
+                await self.keys.confirm_catalog(operation)
+                if pending.get(name) == (operation, revision):
+                    pending.pop(name)
+
 
     def current(self, row):
         tid = row["tunnel_id"]
@@ -388,8 +415,14 @@ class Router:
             permissions=permissions, inventory=console_inventory(inventory),
             elicitation=elicitation, update=ClientUpdate(client),
         )
+        connector = tunnel.connector_id
+        if connector not in self.recovery:
+            self.recovery.setdefault(connector, await self.keys.pending_catalogs(connector))
         active = self.active.get(tid)
         if not active or active.websocket is not ws:
+            return
+        await self.reconcile(connector, channel)
+        if self.active.get(tid) is not active or active.websocket is not ws:
             return
         previous = self.channels.get(tid)
         self.channels[tid] = channel
@@ -416,11 +449,18 @@ class Router:
                     channel.version = version
                     channel.inventory = console_inventory(message.get("inventory"))
                     channel.metadata.clear()
+                    if self.recovery.get(connector):
+                        await self.reconcile(connector, channel)
                     continue
                 if not isinstance(message.get("id"), str):
                     break
                 if message.get("type") == "client_update_result":
                     channel.update.receive(message)
+                    continue
+                if message.get("type") in ("rediscover_prepared", "rediscover_result"):
+                    discovery = channel.discoveries.get(message["id"])
+                    if discovery and not discovery.full():
+                        discovery.put_nowait(message)
                     continue
                 future = channel.pending.get(message["id"])
                 if future is None or future.done():
@@ -535,7 +575,8 @@ class Router:
         if not principal.key_id:
             return fail(), "denied"
         try:
-            host = route(command, event)
+            mount = []
+            host = route(command, event, mount)
         except CommandError as exc:
             return fail(str(exc)), "invalid_command"
         except ValueError:
@@ -594,6 +635,20 @@ class Router:
                 structuredContent={"entries": entries, "truncated": False},
             ), "success"
         row = routes.get(host)
+        # Wait outside the tunnel send lock and command slots. No command has
+        # been dispatched yet. Reload the grant even when the refresh failed.
+        if row and mount:
+            connector = row["connector_id"]
+            gate = self.holds.get((connector, mount[0]))
+            if gate:
+                try:
+                    async with asyncio.timeout(min(45, self.settings.request_execution_timeout_seconds or 45)):
+                        await gate.wait()
+                except TimeoutError:
+                    return fail("Service refresh in progress"), "busy"
+                row = (await self.keys.routes(principal)).get(host)
+                if row and row["connector_id"] != connector:
+                    return fail(), "denied"
         if row is None:
             event["host"] = await self._metric(self.keys.count_denied(principal, host))
             return fail(), "denied"
@@ -667,6 +722,20 @@ class Router:
                     ) != row or self.current(row) is not channel:
                         outcome = "denied"
                         return fail(), "denied"
+                    connector = row["connector_id"]
+                    held = set(self.recovery.get(connector, {}))
+                    held.update(name for owner, name in self.holds if owner == connector)
+                    if held:
+                        if mount and mount[0] in held:
+                            return fail("Service refresh or recovery required"), "busy"
+                        # Host-wide walks must also omit held services. An older
+                        # client cannot enforce this restriction on indirect reads.
+                        supported = {r["path"] for r in (channel.inventory or {}).get("resources", [])
+                                     if r.get("rediscover")}
+                        if not held <= supported and not mount:
+                            return fail("Service recovery required"), "busy"
+                        frame["held"] = sorted(held)
+                        cached = None
                     await channel.socket.send_json(
                         {
                             **frame,

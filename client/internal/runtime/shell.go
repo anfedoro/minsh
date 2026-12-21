@@ -28,6 +28,7 @@ type shellRequest struct {
 	Type, ID, Caller, Command, Tag, Target string
 	Elicitation, Accepted                  bool
 	Challenge                              string
+	Held                                   []string
 	Rules                                  map[string]string
 	TrustedMCP                             map[string]string `json:"trusted_mcp"`
 	Permissions                            int
@@ -206,7 +207,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 	slots := make(chan struct{}, 16)
 	// Each connection owns its waits. A decision only wakes the goroutine
 	// holding the original validated arguments. It cannot supply a command.
-	var waiting sync.Map
+	var waiting, discoveries sync.Map
 	for {
 		b, err := conn.Read(ctx)
 		if err != nil {
@@ -237,6 +238,45 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 			}
 			continue
 		}
+		if msg.Type == "rediscover_decision" {
+			if ch, ok := discoveries.LoadAndDelete(msg.ID); ok {
+				ch.(chan bool) <- msg.Accepted
+			}
+			continue
+		}
+		if msg.Type == "rediscover" && msg.ID != "" {
+			if control.installing.Load() || !control.active.CompareAndSwap(false, true) {
+				if err := send(map[string]any{"type": "rediscover_result", "id": msg.ID, "status": "busy"}); err != nil {
+					return err
+				}
+				continue
+			}
+			wg.Go(func() {
+				defer control.active.Store(false)
+				decision := make(chan bool, 1)
+				discoveries.Store(msg.ID, decision)
+				defer discoveries.Delete(msg.ID)
+				status := engine.Rediscover(ctx, msg.Target, func(inventory map[string]any) bool {
+					if send(map[string]any{"type": "rediscover_prepared", "id": msg.ID, "inventory": inventory}) != nil {
+						cancel()
+						return false
+					}
+					select {
+					case ok := <-decision:
+						return ok
+					case <-ctx.Done():
+						return false
+					case <-time.After(12 * time.Second):
+						return false
+					}
+				})
+				// Publish the new inventory before acknowledging this request.
+				if notify() != nil || send(map[string]any{"type": "rediscover_result", "id": msg.ID, "status": status}) != nil {
+					cancel()
+				}
+			})
+			continue
+		}
 		if msg.Type == "decision" {
 			if ch, ok := waiting.LoadAndDelete(msg.Challenge); ok {
 				ch.(chan shellRequest) <- msg
@@ -260,6 +300,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 			}
 			continue
 		}
+		view := engine.ForRequest(msg.Held)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -286,12 +327,12 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 					}
 				})
 			}
-			r := engine.ExecuteGrant(request, msg.Caller, msg.Command, msg.Rules, msg.TrustedMCP)
+			r := view.ExecuteGrant(request, msg.Caller, msg.Command, msg.Rules, msg.TrustedMCP)
 			reply := map[string]any{"type": "result", "id": msg.ID, "result": r}
 			if name := engine.ServiceName(msg.Command); name != "" {
 				reply["service"] = name
 			}
-			if tag := engine.MetadataTag(msg.Command, r); tag != "" {
+			if tag := engine.MetadataTag(msg.Command, r); tag != "" && len(msg.Held) == 0 {
 				// Order conditional replies with invalidations. Until the server
 				// receives the new version, return the full, freshly checked result.
 				versionMu.Lock()

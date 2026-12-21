@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH **0.3.3**. When upgrading, start with the server.
+This guide covers MINSH **0.3.4**. When upgrading, start with the server.
 Older clients can reconnect while you update each host in **Hosts**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
@@ -55,7 +55,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.3/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.4/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -280,7 +280,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.3.3 server distribution includes a separate offline installer
+The 0.3.4 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -783,17 +783,53 @@ between icons and labels on desktop and opens the menu on mobile.
 
 Open **Hosts → Resources** on a connected host. Expand a service to see its
 tools. The [quick start](quick-start.md) uses two clients with one
-read-only folder each. The letters beside a folder show local permissions.
+read-only folder each. The screenshot also shows a sample invoice MCP on archive.host.
+The letters beside a folder show local permissions.
 
-![Resources on archive.host and office.host in MINSH 0.3.3](hosts.png)
+![Resources on archive.host and office.host in MINSH 0.3.4](hosts.png)
 
-The console shows the inventory for the current connection. It does not
-browse files or start providers. **Last seen** reflects the latest catalog.
+Opening the host inventory does not browse files or start providers.
+**Last seen** reflects the latest catalog.
 Refresh after changing local permissions or discovering a service. Use
 public-safe mount names and descriptions. The server stores daily counts
 and shows seven-day totals. Service counts include accepted background
 requests and exclude discovery and help. **Recent access changes** shows
 the last 50 events without raw keys or command arguments.
+
+### Refresh one MCP service
+
+With server and client 0.3.4 or later, open **Hosts → Resources**, expand the
+affected MCP service and choose **Rediscover**. MINSH lets active calls finish
+and pauses new calls to that service across all keys. The client requests
+`tools/list` over the existing session, opening one only if necessary. It
+checks the catalog and tool schemas without calling a business tool.
+Other services and the host tunnel stay connected. During the check,
+host-wide listings can omit the paused service. If a call is still running
+after ten seconds, the refresh stops. Retry once that call finishes.
+
+Rediscovery keeps saved rules and trust settings. A new tool can inherit
+trusted host defaults. A changed provider identity requires review.
+An explicit tool list in the local profile still limits the catalog.
+
+To replace custom tool permissions, save pending edits first. In
+**API & Permissions**, open the key, locate its host under **Custom access**
+and choose **Restore defaults** for the affected service. Confirming starts
+rediscovery and saves the defaults for that key, host and service only.
+This can allow previously blocked tools or remove explicit grants. For
+automatic discovery, an untrusted service defaults to Deny. A trusted
+service uses the fresh catalog and local limits. Future tools on a custom
+grant still require review. Folder permissions and other services' rules
+stay unchanged. As with other permission edits, a change starts a new job
+history for the key on this host.
+
+The server saves the decision and any rule changes together. Requests that
+waited for the service get a fresh access check before dispatch. A request
+can time out while waiting. MINSH never replays an already dispatched call.
+If the check fails before saving, the previous rules stay in place.
+If the connection drops after saving, **Recovery required** means calls
+remain blocked until the client reports the expected catalog revision.
+Reconnect or run **Rediscover** to verify it. If the catalog has changed,
+review the service and its permissions before restoring defaults.
 
 ### Choose what a key can use
 
@@ -1077,13 +1113,17 @@ by the server.
 
 ## Upgrade from earlier MINSH builds
 
-When upgrading from 0.3.2, keep the server database and each client profile.
+When upgrading from 0.3.2 or 0.3.3, keep the server database and each client profile.
 Update the server first. Existing keys retain their assignments and no MCP
 service becomes trusted automatically. In **Hosts**, choose **Check for updates**
-and **Update to 0.3.3** for one host at a time. Wait for **Updated and
+and **Update to 0.3.4** for one host at a time. Wait for **Updated and
 reconnected** and confirm the client version. On each host, the optional
 `minsh doctor --providers` check verifies its local catalog. Review the
 [service defaults](#discover-tools-in-the-console) before enabling trust.
+
+Upgrading keeps saved Custom access rules, including Deny. To replace the
+settings for a single service, use [Restore defaults](#refresh-one-mcp-service)
+after updating that host. Rediscover alone keeps existing rules.
 
 For three-state tool permissions, update the server first. The new client
 requires permission protocol version 2. Clients from 0.2.0 can still use

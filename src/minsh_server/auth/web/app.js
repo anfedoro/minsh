@@ -191,10 +191,80 @@ function catalogLabel(resource, count) {
   return "Auto discovery · " + count;
 }
 
-function resourceGroup(resource, children, groupName) {
+function defaultChanges(host, service, key) {
+  const saved = key.rules?.[host.id] || {};
+  const pin = key.trusted_mcp?.[host.id]?.[service.path];
+  const auto = service.discovery === "auto";
+  if (auto && (service.catalog !== "ready" || (pin && pin !== service.provider_id))) {
+    return "\n\nDefaults cannot be previewed until the service is verified.";
+  }
+  const prefix = service.path + "/bin/";
+  const changes = [];
+  for (const tool of host.inventory.resources) {
+    if (tool.kind !== "tool" || !tool.path.startsWith(prefix)) continue;
+    const rule = saved[tool.path];
+    const next = auto ? (pin ? suggestedMode(tool) : "deny") : tool.local_mode;
+    const before = auto && rule === "auto-" + tool.risk ? next :
+      rule === (auto ? "auto-x" : "x") ? "allow" : rule === (auto ? "auto-ask" : "ask") ? "ask" : "deny";
+    const limit = mode => tool.local_mode === "deny" || mode === "deny" ? "deny" :
+      tool.local_mode === "ask" || mode === "ask" ? "ask" : "allow";
+    if (limit(before) !== limit(next)) {
+      changes.push(tool.path.slice(prefix.length) + " · " + modeLabel(limit(before)) + " → " + modeLabel(limit(next)));
+    }
+  }
+  if (!changes.length) return "";
+  const more = changes.length > 8 ? "\n… and " + (changes.length - 8) + " more" : "";
+  return "\n\nExpected changes based on the current catalog. The refreshed list may differ.\n" +
+    changes.slice(0, 8).join("\n") + more;
+}
+
+function serviceButton(host, item, key) {
+  const name = host.alias || host.name;
+  const label = key ? "Restore defaults" : "Rediscover";
+  const text = key && !item.discovery ? label + " for " + item.path : label;
+  const button = element("button", text, "quiet service-action");
+  button.type = "button";
+  button.setAttribute("aria-label", label + " for " + item.path + " on " + name);
+  bind(button, async () => {
+    const form = button.closest("form");
+    if (form?.dataset.edited) {
+      throw new Error("Save or discard your pending access changes first.");
+    }
+    const target = item.path + " on " + name;
+    const warn = key ? "Restore defaults for " + target + " for “" + key.label +
+      "”? This will rediscover the service and replace its custom tool permissions for this key only. " +
+      "A permissions change starts a new job history for this key on this host. " +
+      (item.discovery === "auto" && !key.trusted_mcp?.[host.id]?.[item.path]
+        ? "This service is not trusted. All of its tools will be denied."
+        : "Some tools may gain or lose access. Folder permissions will stay unchanged.")
+      : "Refresh the tools for " + target + " using the current session? " +
+        "Saved permissions will stay unchanged. New tools can inherit trusted defaults.";
+    const preview = key ? defaultChanges(host, item, key) : "";
+    if (!confirm(warn + " New requests to this service from all keys will wait during the check." + preview)) return;
+    const fieldset = button.closest("fieldset");
+    if (fieldset) fieldset.disabled = true;
+    button.textContent = "Checking service…";
+    try {
+      const operation = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        b => b.toString(16).padStart(2, "0")).join("");
+      const request = {id: host.id, service: item.path, operation};
+      if (key) request.key = key.id;
+      await api(key ? "restore-service" : "rediscover", request);
+      if (button.isConnected && section === (key ? "keys" : "hosts")) await load(key?.id);
+      notice(target + (key ? " · Defaults restored for “" + key.label + "”." : " · Catalog refreshed."));
+    } finally {
+      if (fieldset) fieldset.disabled = false;
+      button.textContent = text;
+    }
+  });
+  return button;
+}
+
+function resourceGroup(resource, children, groupName, host) {
   const service = resource.kind === "mcp";
-  const group = element(children.length ? "details" : "div", "", "mount");
-  const heading = element(children.length ? "summary" : "div", "", "mount-heading");
+  const refresh = host && resource.rediscover;
+  const group = element(children.length || refresh ? "details" : "div", "", "mount");
+  const heading = element(children.length || refresh ? "summary" : "div", "", "mount-heading");
   const label = element("span", "");
   label.append(element("code", resource.path + "/"));
   if (resource.description) label.append(element("small", resource.description));
@@ -203,9 +273,13 @@ function resourceGroup(resource, children, groupName) {
   const mode = resource.mode || "No permissions";
   heading.append(label, element("span", service ? catalogLabel(resource, count) : mode + (children.length ? " · " + count : ""), "mount-meta"));
   group.append(heading);
+  if (host?.recovery?.includes(resource.path)) {
+    label.append(element("small", "Recovery required · Calls paused until the saved catalog is verified."));
+  }
+  if (refresh) group.append(serviceButton(host, resource));
+  group.name = groupName;
   if (!children.length) return group;
 
-  group.name = groupName;
   group.addEventListener("toggle", () => {
     if (!group.open || group.querySelector(".mount-items")) return;
     const list = element("div", "", "mount-items");
@@ -282,7 +356,7 @@ function hostControls(host) {
   note.setAttribute("role", "status");
   const manual = manualUpdate(host.inventory?.os);
   bar.append(label, check, apply);
-  group.append(bar, note, manual, inventoryPanel(host));
+  group.append(bar, note, manual, inventoryPanel(host, true));
   let client = host.client || {status: host.online ? "legacy" : "offline"};
   let expected = ["installing", "restarting"].includes(client.status) ? client.target : "";
   let deadline = Date.now() + 240000;
@@ -366,7 +440,7 @@ function hostControls(host) {
   return group;
 }
 
-function inventoryPanel(host) {
+function inventoryPanel(host, maintenance = false) {
   const panel = element("details", "", "inventory");
   const inventory = host.inventory;
   panel.append(element("summary", inventory ? "Resources · " + inventory.os + "/" + inventory.arch : "Resources"));
@@ -385,7 +459,7 @@ function inventoryPanel(host) {
       }
     }
     for (const {resource, children} of mounts.values()) {
-      panel.append(resourceGroup(resource, children, "mounts-" + host.id));
+      panel.append(resourceGroup(resource, children, "mounts-" + host.id, maintenance ? host : null));
     }
     const note = element("small", "Local permissions");
     note.append(hint("local permissions", "l lists entries, r reads text, s searches, i opens images and p opens PDFs. Create (c), write (w) and delete (d) are inactive. Tool status reflects the last discovery on this host."));
@@ -570,6 +644,7 @@ function resourceEditor(parent, host, saved, key, full, forms) {
       const manual = element("div", "", "folder-default");
       manual.append(element("code", item.path), element("small", "Uses permissions set on the host"));
       grid.append(manual);
+      if (existingCustom && item.rediscover) grid.append(serviceButton(host, item, key));
     }
     if (item.kind === "tool" && item.discovery !== "auto") add(item.path, item.mode, true, item.local_mode, item);
     if (item.kind !== "mcp" || item.discovery !== "auto") continue;
@@ -616,6 +691,7 @@ function resourceEditor(parent, host, saved, key, full, forms) {
       service.update();
     });
     group.append(element("small", "Read only → Allow · Changes → Ask · Destructive or unknown → Deny. Host limits always apply."));
+    if (existingCustom && item.rediscover) group.append(serviceButton(host, item, key));
     const list = element("div", "", "discovered-tools");
     const rows = tools.map(t => ({
       row: add(t.path, t.mode, true, t.local_mode, t, list, service),
@@ -800,8 +876,15 @@ function grantForm(hosts, key) {
     }
   });
   form.append(fieldset, save, revoke);
+  form.addEventListener("change", event => {
+    if (event.target.type !== "search") form.dataset.edited = "yes";
+  });
   bind(form, async () => {
-    await api("grant-hosts", {id: key.id, ...access()});
+    const changes = access();
+    const reset = hosts.filter(h => changes.full_access.includes(h.id) && Object.hasOwn(key.rules || {}, h.id));
+    if (reset.length && !confirm("Replace all folder and tool rules for “" + key.label + "” on " +
+      reset.map(h => h.alias || h.name).join(", ") + "? This can expand access. To reset only one MCP, use Restore defaults under that service.")) return;
+    await api("grant-hosts", {id: key.id, ...changes});
     await load(key.id);
     notice("Host access updated.");
   });

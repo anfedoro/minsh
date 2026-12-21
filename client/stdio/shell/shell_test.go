@@ -91,6 +91,9 @@ func TestProvider(t *testing.T) {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			res, err := next(ctx, method, req)
 			if list, ok := res.(*mcp.ListToolsResult); ok && err == nil {
+				if _, err := os.Stat(os.Args[len(os.Args)-1] + ".missing"); err == nil {
+					list.Tools = nil
+				}
 				if _, err := os.Stat(os.Args[len(os.Args)-1] + ".updated"); err == nil {
 					for i, original := range list.Tools {
 						if original.Name == "search" {

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/url"
@@ -61,6 +62,10 @@ func (e *Engine) discover(ctx context.Context, refresh bool) {
 // Inventory reads immutable snapshots. Do not send command lines, input
 // schemas, provider instructions or filesystem contents to the console.
 func (e *Engine) Inventory() object {
+	return e.inventory("", nil)
+}
+
+func (e *Engine) inventory(target string, preview *observedCatalog) object {
 	rows := []object{}
 	data := object{"os": runtime.GOOS, "arch": runtime.GOARCH}
 	for _, name := range slices.Sorted(maps.Keys(e.volumes)) {
@@ -75,6 +80,16 @@ func (e *Engine) Inventory() object {
 			}
 		} else {
 			seen := v.svc.observed.Load()
+			if name == target {
+				seen = preview
+			}
+			if v.svc.policy == nil {
+				row["rediscover"] = true
+				row["staged"] = true
+				if seen != nil && !seen.failed {
+					row["revision"] = hex.EncodeToString(seen.revision[:])
+				}
+			}
 			var ids []string
 			if v.Discovery == "auto" {
 				row["discovery"] = "auto"

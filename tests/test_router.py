@@ -360,3 +360,42 @@ async def test_agent_sequence(monkeypatch):
     sent.clear()
     result = await gateway.invoke("ls /dev.host; echo 'a;b'; ls /other.host | grep -i mcp;")
     assert sent == ["ls /dev.host", "echo 'a;b'", "ls /other.host | grep -i mcp"]
+
+
+@pytest.mark.asyncio
+async def test_service_hold_waits_outside_slots_and_reloads_grant(monkeypatch):
+    keys = Grants()
+    monkeypatch.setattr(router, "current_principal", lambda: SimpleNamespace(key_id="one"))
+    rows = await keys.routes(None)
+    observed = asyncio.Event()
+
+    async def current(_):
+        observed.set()
+        return rows
+
+    monkeypatch.setattr(keys, "routes", current)
+    socket = Socket()
+    gateway = router.Router(keys, Settings(max_device_in_flight=1), {"link": SimpleNamespace(websocket=socket)})
+    channel = gateway.channels["link"] = router.Channel(socket, 1, permissions=2)
+    scope = ("device", "one.mcp")
+    gate = gateway.holds[scope] = asyncio.Event()
+    command = """echo '{}' | /dev.host/one.mcp/bin/read"""
+    waiting = asyncio.create_task(gateway.invoke(command))
+    await asyncio.wait_for(observed.wait(), 2)
+    assert not waiting.done() and not channel.pending and socket.sent.empty()
+    sibling = asyncio.create_task(gateway.invoke("ls /dev.host/two.mcp"))
+    frame = await socket.receive()
+    assert frame["held"] == ["one.mcp"]
+    result = router.CallToolResult(content=[router.TextContent(type="text", text="ok")])
+    channel.pending[frame["id"]].set_result((result, "", None))
+    assert not (await sibling).isError
+    rows["dev.host"] = dict(rows["dev.host"], grant_id="fresh", rules="{}")
+    gateway.holds.pop(scope)
+    gate.set()
+    frame = await socket.receive()
+    assert frame["command"] == command and frame["rules"] == {} and "held" not in frame
+    channel.pending[frame["id"]].set_result((result, "", None))
+    await waiting
+    gateway.recovery["device"] = {"one.mcp": ("operation", "revision")}
+    assert (await gateway.invoke(command)).isError
+    assert socket.sent.empty()

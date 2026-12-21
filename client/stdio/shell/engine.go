@@ -75,7 +75,7 @@ func Open(p paths.Paths, scope string) (*Engine, error) {
 				return nil, unavailable
 			}
 		} else {
-			v.svc = &service{mount: m}
+			v.svc = newService(m, nil)
 			if m.Discovery == "auto" {
 				e.automatic = append(e.automatic, v)
 			}
@@ -92,7 +92,7 @@ func Open(p paths.Paths, scope string) (*Engine, error) {
 			e.Close()
 			return nil, errors.New("supervisor policy unavailable")
 		}
-		e.volumes["supervisor.mcp"] = &volume{Mount: model.Mount{Type: "mcp", Name: "supervisor", Description: "Read-only Supervisor policy"}, svc: &service{policy: ep}}
+		e.volumes["supervisor.mcp"] = &volume{Mount: model.Mount{Type: "mcp", Name: "supervisor", Description: "Read-only Supervisor policy"}, svc: newService(model.Mount{}, ep)}
 	}
 	if err = fssecure.PreparePrivateDir(p.StateDir); err != nil {
 		e.Close()
