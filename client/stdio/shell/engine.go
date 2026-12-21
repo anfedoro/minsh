@@ -174,7 +174,7 @@ func (e *Engine) prepare(ctx context.Context, who string, c command) (operation,
 		if mode == "deny" {
 			return nil, unavailable
 		}
-		return v.svc.prepare(ctx, c, e.current, mode)
+		return v.prepareTool(ctx, c, e.current, mode)
 	}
 	o, err := settings(c)
 	if err != nil {
@@ -277,7 +277,7 @@ func checkVirtualTarget(ctx context.Context, c command, v *volume) error {
 	case len(p) == 4 && p[2] == "bin" && v.tool(p[3]):
 		file = true
 		if c.background {
-			cat, err := v.svc.snapshot(ctx)
+			cat, err := v.snapshot(ctx)
 			if err != nil {
 				return err
 			}

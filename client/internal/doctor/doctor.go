@@ -190,7 +190,7 @@ func Run(ctx context.Context, p paths.Paths, executable string, output io.Writer
 				count, err := shell.CheckProvider(ctx, m)
 				detail := fmt.Sprintf("catalog verified, %d allowed tool(s)", count)
 				if m.Discovery == "auto" {
-					detail = fmt.Sprintf("catalog verified, %d discovered tool(s), requires Custom access", count)
+					detail = fmt.Sprintf("catalog verified, %d discovered tool(s), review trust and permissions in the console", count)
 				}
 				add(name, err, detail, true)
 			}

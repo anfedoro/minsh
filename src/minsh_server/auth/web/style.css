@@ -172,7 +172,7 @@ rect.error,.legend :last-child::before {fill:var(--danger);background:var(--dang
 #key-list summary { display: grid; grid-template-columns: 1rem 1fr auto auto; gap: .75rem; align-items: center; padding: .95rem 0; color: inherit; list-style: none }
 #key-list summary::-webkit-details-marker, .mount-heading::-webkit-details-marker { display: none }
 #key-list summary::before, summary.mount-heading::before { content: ""; width: .43rem; height: .43rem; border-right: 2px solid var(--accent); border-bottom: 2px solid var(--accent); transform: rotate(-45deg) }
-#key-list details[open] summary::before, .mount[open] > summary::before { transform: rotate(45deg) }
+#key-list details[open] > summary::before, .mount[open] > summary::before { transform: rotate(45deg) }
 #key-list details[open] { padding-bottom: 1rem }
 #key-list summary small { margin: 0 }
 #key-list summary:hover, #key-list details[open] summary { color: var(--accent) }
@@ -213,13 +213,33 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 .mount-items > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .1rem .5rem; padding: .35rem 0 }
 .mount-items small { margin: 0 }
 .tool-description { flex: 1 1 100%; overflow-wrap: anywhere }
-.resources .discovered { border-top: 1px solid var(--line); padding: .6rem 0 }
+.full-mode .extra, .full-mode .resources > .rule, .full-mode .resources > small,
+.resources .folder-default { display: none }
+.full-mode .folder-default { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1rem; padding: .6rem 0 }
+.full-mode .folder-default code { flex: 0 1 auto }
+.resources .provider { border-top: 1px solid var(--line); padding: .7rem 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start }
+.provider > label { grid-area: 1 / 2; z-index: 1 }
+.provider > small { grid-column: 1 / -1 }
+.provider > details { grid-area: 1 / 1 / 2 / -1; min-width: 0 }
+#key-list .provider .discovered > summary { grid-template-columns: .8rem minmax(0, 1fr); gap: .15rem .5rem; padding: .15rem 0; margin-right: 12rem; font-weight: 600 }
+.provider .discovered > summary small { grid-column: 2; margin: 0; font-weight: 400 }
+#new-grants .provider summary { margin: 0 12rem 0 1rem }
+@media (max-width: 640px) {
+  .provider > label { grid-area: 1 / 1 / 2 / -1 }
+  .provider > details { grid-row: 2 }
+  #key-list .provider .discovered > summary, #new-grants .provider summary { margin-right: 0 }
+  .resources .extra input { flex-basis: 100% }
+}
 .resources .discovered summary { cursor: pointer; color: var(--accent); overflow-wrap: anywhere }
 .discovered input[type=search] { margin: .55rem 0; width: 100% }
 .discovered-tools { max-height: 47vh; overflow-y: auto; padding: 0 .4rem }
 .resources .discovered .rule { margin: 0; padding: .7rem 0; border-top: 1px solid var(--line) }
 .resources .discovered .rule[hidden] { display: none }
 .resources .discovered .rule code { flex: 1 1 12rem; font-weight: 600 }
+.resources .discovered select { min-width: 9rem }
+@media (max-width: 640px) {
+  .resources .discovered .rule code { flex-basis: 100% }
+}
 .resources .discovered .rule .tool-description { order: 1 }
 .mount code { overflow-wrap: anywhere }
 .grant-host + .grant-host { border-top: 1px solid var(--line); margin-top: .5rem; padding-top: .5rem }

@@ -9,6 +9,19 @@ You run the server yourself, or an administrator runs it for your team.
 You choose which hosts, folders and tools each API key can reach.
 Each host controls what it shares.
 
+For example, the agent can read an invoice on one machine and look up its
+payment reference on another. Both commands use the same connection.
+
+```text
+ls /nas.host/workspace/invoices/2026
+/office.host/bank.mcp/bin/payments --reference NP-0927
+```
+
+**[Quick start · Check a payment on two hosts](docs/quick-start.md)**
+
+Try it on one Linux machine with two small files. Then take away access to
+one file and see what the agent can still verify.
+
 [What the agent sees](#what-the-agent-sees) · [Start a server](#start-a-server) · [Install a client](#install-the-client) · [Connect a chat](#connect-a-chat)
 
 ## Demo · Did we already pay this invoice?
@@ -221,14 +234,17 @@ echo '40a071d57ccdea17f3da7965225369a71f686ebea5369f47184daf0f38b046ac  minsh-se
 **First start** · For remote access, point your HTTPS reverse proxy at `127.0.0.1:3600`,
 enable WebSocket upgrades and set `MINSH_PUBLIC_BASE_URL` in `.env` to
 your HTTPS origin. For a local trial, keep `http://localhost:3600`.
+Use an interactive terminal on the server. Wait for it to be healthy
+before opening the setup link.
 
 ```sh
 docker compose run --rm --pull never admin init
-docker compose up -d --pull never server
+docker compose up -d --wait --pull never server
 ```
 
-Save the recovery passphrase offline. Open the one-time link in the
-terminal output to register your passkey. Return to `/admin` to sign in.
+Save the recovery passphrase offline. Open the private link printed by
+`admin init` within ten minutes to register your passkey. Return to
+`/admin` to sign in. Keep the same hostname.
 
 ## Install the client
 
@@ -249,14 +265,28 @@ script=$(curl -fsSL https://raw.githubusercontent.com/anfedoro/minsh/main/instal
 & ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/anfedoro/minsh/main/install)))
 ```
 
-Enter your server URL and choose a folder to share read-only. In the
-owner console, open **Hosts**, enter the eight-digit code and approve
-the machine. Keep the terminal open while using the client.
+Enter the server origin (for example `https://minsh.example.org`, without
+`/mcp`) and choose a dedicated folder to share read-only. Type `y` to save.
+In **Hosts**, enter the eight-digit code, choose **Review host** and verify
+the name before authorizing. Keep the terminal open until you finish.
+
+Already have a local MCP service? [Discover its tools](docs/guide.md#discover-tools-in-the-console)
+and grant them individually, or choose **Trust this MCP** for one key on one
+host. MINSH uses the provider’s safety hints to suggest **Allow**, **Ask**
+or **Deny**. Switching to **Custom access** keeps the current defaults
+in view. Upgrading alone grants no additional access.
 
 <details>
-<summary>Inspect the payment demo hosts and expand the bank service</summary>
+<summary>See how an invoice service gets its default permissions</summary>
 
-![Three demo hosts with office.host and bank.mcp expanded](docs/hosts.png)
+![Lookup is allowed, adding a note requires confirmation, deletion and unclassified export are denied](docs/service-defaults.png)
+
+</details>
+
+<details>
+<summary>See the two connected hosts from the quick start</summary>
+
+![Two online clients, each sharing a workspace folder](docs/hosts.png)
 
 </details>
 
@@ -272,11 +302,15 @@ Use the endpoint shown in the console, such as `https://minsh.example.org/mcp`,
 and paste the key into the **Bearer token** field.
 
 <details>
-<summary>Grant Open WebUI access to invoices and keep bank transfers private</summary>
+<summary>See the limited key used in the quick start</summary>
 
-![Open WebUI key with only crm.mcp/bin/invoice enabled on office.host](docs/api-key.png)
+![Invoice check grants List, Read and Search on two workspaces](docs/api-key.png)
 
 </details>
+
+Open **Access map**, select that key and expand **Request log** before
+asking a question. To disconnect just this chat from a host, uncheck the
+host on its key and save. **Hosts → Revoke** disconnects it for everyone.
 
 ## Try it
 
@@ -293,5 +327,12 @@ ls /nas.host
 ls /nas.host/ocr.mcp/bin
 /nas.host/ocr.mcp/bin/read --help
 ```
+
+## Feedback
+
+[Open an issue](https://github.com/anfedoro/minsh/issues/new) with your OS,
+client and server versions, the step that failed, and what you expected and
+observed using fictional data. Omit keys, setup links, codes, logs and chat
+exports. For security concerns, follow [private reporting](SECURITY.md#reporting-a-security-issue).
 
 [User guide](docs/guide.md) · [Signed downloads](docs/maintainers.md#standalone-clients) · [Changelog](CHANGELOG.md) · [Apache 2.0](LICENSE) · [Notices](NOTICE)

@@ -218,7 +218,7 @@ function resourceGroup(resource, children, groupName) {
       if (service) {
         const status = child.available === undefined ? "Not checked" : child.available ? "Last seen" : "Missing from last listing";
         detail = child.discovery === "auto"
-          ? "Custom access required · Local limit " + modeLabel(child.local_mode)
+          ? "Service default " + modeLabel(suggestedMode(child)) + " · Local limit " + modeLabel(child.local_mode)
           : "Local " + modeLabel(child.local_mode) + " · " + status;
       }
       row.append(element("code", child.path.slice(resource.path.length + 1)), element("small", detail));
@@ -418,7 +418,13 @@ function modeLabel(mode) {
   return ({allow: "Allow", ask: "Ask", deny: "Deny"})[mode] || "Unknown";
 }
 
-function toolEditor(row, path, local, saved, auto) {
+function suggestedMode(item) {
+  if (item?.risk === "safe") return "allow";
+  if (item?.risk === "unsafe") return "ask";
+  return "deny";
+}
+
+function toolEditor(row, path, local, saved, auto, item, service) {
   const prefix = auto ? "auto-" : "";
   const select = element("select", "");
   select.setAttribute("aria-label", "Key permission for " + path);
@@ -427,29 +433,61 @@ function toolEditor(row, path, local, saved, auto) {
     option.value = mode;
     select.append(option);
   }
-  select.value = saved === prefix + "x" ? "allow" : saved === prefix + "ask" ? "ask" : "deny";
-  const label = element("label", "Key ");
+  const suggested = suggestedMode(item);
+  const inherited = element("option", "Default · " + modeLabel(suggested));
+  inherited.value = "default";
+  if (service && suggested !== "deny") select.prepend(inherited);
+  const fromPolicy = saved === "auto-safe" || saved === "auto-unsafe";
+  select.value = saved === prefix + "x" ? "allow" : saved === prefix + "ask" ? "ask" :
+    fromPolicy && service && saved === "auto-" + item.risk ? "default" : "deny";
+  const label = element("label", auto ? "" : "Key ");
   label.append(select);
   const effective = element("small", "");
+  const risk = row.querySelector(".risk");
+  const reason = risk?.textContent;
   function update() {
-    const modes = [local, select.value];
+    const active = service?.trusted();
+    if (risk) risk.textContent = active ? reason : reason + " · Default " + modeLabel(suggested);
+    inherited.disabled = !active;
+    inherited.hidden = !active;
+    const full = service?.full();
+    label.hidden = !!full;
+    const key = full || select.value === "default" ? (active ? suggested : "deny") : select.value;
+    const modes = [local, key];
     const result = !local ? null : modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow";
-    effective.textContent = "Effective " + modeLabel(result);
+    const blocked = result === "ask" && service && !service.canAsk();
+    effective.hidden = !!service && !full && result === key && !blocked;
+    effective.textContent = blocked ? "Ask blocked" : (full ? "" : "Effective ") + modeLabel(result);
+    return result || "deny";
   }
-  select.addEventListener("change", update);
+  if (service) {
+    let edited = !fromPolicy && (!!saved || service.preserveDenied);
+    service.tools.push({
+      update,
+      defaults(enabled) {
+        if (select.value === "default" && !enabled) select.value = "deny";
+        if (enabled && !edited && suggested !== "deny") select.value = "default";
+      }
+    });
+    select.addEventListener("change", () => { edited = select.value !== "default"; service.update(); });
+  } else select.addEventListener("change", update);
   update();
-  row.append(element("small", (auto ? "Local limit " : "Local ") + modeLabel(local)), label, effective,
-    hint("Tool permissions", "The stricter rule wins. Deny hides the tool. Ask requires confirmation for each call. Allow permits calls only if the host allows them too."));
-  return () => select.value === "allow" ? prefix + "x" : select.value === "ask" ? prefix + "ask" : null;
+  if (!service || local !== "allow") row.append(element("small", "Local limit " + modeLabel(local)));
+  row.append(label, effective);
+  if (!service) row.append(hint("Tool permissions", "The stricter rule wins. Deny hides the tool. Ask requires confirmation for each call. Allow permits calls only if the host allows them too."));
+  return () => {
+    if (select.value === "default") return service.trusted() ? "auto-" + item.risk : null;
+    return select.value === "allow" ? prefix + "x" : select.value === "ask" ? prefix + "ask" : null;
+  };
 }
 
-// Only an existing Full grant starts from the host's current permissions.
+// New assignments and existing default grants start from the host limits.
 // An empty saved Custom grant deliberately denies everything.
 function customDefaults(host) {
   const rules = Object.create(null);
   for (const item of host.inventory.resources) {
     if (item.kind === "filesystem") {
-      rules[item.path] = item.mode;
+      rules[item.path] = [...item.mode].filter(bit => Object.hasOwn(fileActions, bit)).join("");
     } else if (item.kind === "tool" && host.tool_modes && item.discovery !== "auto") {
       if (item.local_mode === "allow") rules[item.path] = "x";
       if (item.local_mode === "ask") rules[item.path] = "ask";
@@ -458,11 +496,14 @@ function customDefaults(host) {
   return rules;
 }
 
-function resourceEditor(parent, host, saved) {
+function resourceEditor(parent, host, saved, key, full, forms) {
   const grid = element("div", "", "resources");
   const items = host.inventory?.resources || [];
   const paths = new Map();
-  function add(path, mode, tool, local, item, container = grid) {
+  const pins = Object.assign(Object.create(null), key.trusted_mcp?.[host.id]);
+  const services = [];
+  const existingCustom = Object.hasOwn(key.rules || {}, host.id);
+  function add(path, mode, tool, local, item, container = grid, service) {
     if (paths.has(path)) return;
     const row = element("div", "", "rule");
     row.append(element("code", path));
@@ -478,7 +519,16 @@ function resourceEditor(parent, host, saved) {
       if (current && auto !== current.startsWith("auto-")) {
         row.append(element("small", "Discovery mode changed. Review access before saving."));
       }
-      paths.set(path, toolEditor(row, path, host.tool_modes ? local : null, current, auto));
+      if (auto && item) {
+        const risk = {safe:"Read only", unsafe:"May change data", harmful:"Destructive"}[item.risk] || "Unclassified";
+        row.append(element("small", risk, "risk"));
+      }
+      if (!item && (current === "auto-safe" || current === "auto-unsafe")) {
+        row.append(element("small", "Default paused · review when available"));
+        paths.set(path, () => pins[path.split("/")[0]] ? current : null);
+      } else {
+        paths.set(path, toolEditor(row, path, host.tool_modes ? local : null, current, auto, item, service));
+      }
       container.append(row);
       return row;
     }
@@ -507,20 +557,68 @@ function resourceEditor(parent, host, saved) {
     });
     grid.append(row);
   }
-  for (const item of items) {
-    if (item.kind === "filesystem") add(item.path, item.mode, false);
+  const missing = Object.keys(pins).filter(name => !items.some(i => i.path === name && i.discovery === "auto"));
+  for (const item of [...items, ...missing.map(path => ({kind:"mcp", discovery:"auto", path}))]) {
+    if (item.kind === "filesystem") {
+      const folder = element("div", "", "folder-default");
+      folder.append(element("code", item.path + "/"), element("small",
+        Object.entries(fileActions).filter(([bit]) => item.mode.includes(bit)).map(([, title]) => title).join(" · ") || "No permissions"));
+      grid.append(folder);
+      add(item.path, item.mode, false);
+    }
+    if (item.kind === "mcp" && item.discovery !== "auto") {
+      const manual = element("div", "", "folder-default");
+      manual.append(element("code", item.path), element("small", "Uses permissions set on the host"));
+      grid.append(manual);
+    }
     if (item.kind === "tool" && item.discovery !== "auto") add(item.path, item.mode, true, item.local_mode, item);
     if (item.kind !== "mcp" || item.discovery !== "auto") continue;
     const tools = items.filter(t => t.kind === "tool" && t.path.startsWith(item.path + "/bin/"));
+    const card = element("div", "", "provider");
     const group = element("details", "", "discovered");
-    const count = tools.length + (tools.length === 1 ? " tool" : " tools");
-    group.append(element("summary", item.path + " · " + catalogLabel(item, count)));
-    if (tools.length) {
-      group.append(element("small", "New tools start at Deny. Descriptions come from the provider. Review each permission before saving."));
-    }
+    const summary = element("summary", "");
+    const counts = element("small", "");
+    summary.append(element("span", item.path), counts);
+    group.append(summary);
+    const pin = host.tool_modes && item.provider_id;
+    const changed = pin && pins[item.path] && pins[item.path] !== pin;
+    if (changed) delete pins[item.path];
+    const toggle = check(card, "Trust this MCP", !!pins[item.path] && (!pin || pins[item.path] === pin));
+    toggle.setAttribute("aria-label", "Trust " + item.path + " for this key");
+    toggle.disabled = !pin && !pins[item.path];
+    toggle.parentElement.append(hint("Trust this MCP",
+      "Use this service’s own safety hints for this key. Read-only tools can expose private data. Trust only services you have reviewed. Explicit tool grants are separate."));
+    const notice = element("small", "");
+    const service = {
+      tools: [],
+      preserveDenied: existingCustom,
+      trusted: () => !!pin && pins[item.path] === pin,
+      full: () => full.checked,
+      canAsk: () => forms.checked && host.elicitation,
+      update() {
+        const total = {allow:0, ask:0, deny:0};
+        for (const tool of service.tools) total[tool.update()]++;
+        counts.textContent = tools.length ? total.allow + " allowed · " + total.ask + " ask · " + total.deny + " denied" :
+          catalogLabel(item, "No tools");
+        notice.textContent = !pin ? (pins[item.path] ? "Trust paused. Uncheck to revoke." :
+          item.catalog === "ready" ? "Automatic permissions unavailable. Check your client version." : "") :
+          changed && !service.trusted() ? "Service changed. Saving clears previous trust unless you review and trust it again." :
+          !service.trusted() ? "Trust this service to use its defaults. Manual choices work independently." :
+          existingCustom && !full.checked ? "Saved custom choices stay in place. Select a tool’s default to follow the service." : "";
+        notice.hidden = !notice.textContent;
+      }
+    };
+    services.push(service);
+    toggle.addEventListener("change", () => {
+      if (toggle.checked && pin) pins[item.path] = pin;
+      else delete pins[item.path];
+      for (const tool of service.tools) tool.defaults(service.trusted());
+      service.update();
+    });
+    group.append(element("small", "Read only → Allow · Changes → Ask · Destructive or unknown → Deny. Host limits always apply."));
     const list = element("div", "", "discovered-tools");
     const rows = tools.map(t => ({
-      row: add(t.path, t.mode, true, t.local_mode, t, list),
+      row: add(t.path, t.mode, true, t.local_mode, t, list, service),
       text: (t.path + " " + (t.description || "")).toLowerCase()
     }));
     if (tools.length > 6) {
@@ -542,10 +640,15 @@ function resourceEditor(parent, host, saved) {
       group.append(search, empty);
     }
     group.append(list);
-    grid.append(group);
+    if (!existingCustom && service.trusted()) {
+      for (const tool of service.tools) tool.defaults(true);
+    }
+    card.append(group);
+    card.append(notice);
+    grid.append(card);
   }
   for (const [path, mode] of Object.entries(saved)) {
-    if (!paths.has(path)) add(path, mode, ["x", "ask", "auto-x", "auto-ask"].includes(mode));
+    if (!paths.has(path)) add(path, mode, ["x", "ask", "auto-x", "auto-ask", "auto-safe", "auto-unsafe"].includes(mode));
   }
   if (!host.scoped) grid.append(element("small", "Restricted access requires a connected, compatible client."));
   else if (!host.tool_modes) grid.append(element("small", "Update the host client before using Ask. An Ask rule blocks this key’s entire host assignment on older clients."));
@@ -567,17 +670,22 @@ function resourceEditor(parent, host, saved) {
     });
     const extra = element("div", "", "extra");
     extra.append(field, button, hint("Add path", "Enter a virtual path such as home/projects. The new rule replaces its parent permissions. Leave all options unchecked to block this path."));
-    parent.append(extra);
+    grid.insertBefore(extra, grid.querySelector(".provider"));
   }
   parent.append(grid);
-  return () => {
+  function sync() {
+    parent.classList.toggle("full-mode", full.checked);
+    for (const service of services) service.update();
+  }
+  function read() {
     const rules = Object.create(null);
     for (const [path, read] of paths) {
       const mode = read();
       if (mode !== null) rules[path] = mode;
     }
     return rules;
-  };
+  }
+  return {sync, read, pins};
 }
 
 function chooseHosts(panel, hosts, key = {hosts: []}) {
@@ -608,63 +716,61 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
       modes.append(option);
       return input;
     }
-    const full = mode("Full access", wasFull, "Use locally granted resources, including future additions. Auto-discovered tools require Custom access. Saving Full access replaces custom rules.");
-    const custom = mode("Custom access", !wasFull, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
-    custom.disabled = wasFull && (!host.scoped || !host.inventory || host.inventory.truncated);
+    const useDefaults = !granted || wasFull;
+    const full = mode("Default service settings", useDefaults, "Follow the host’s read-only folder permissions and the defaults of trusted MCP services, including future tools. Saving replaces any custom rules.");
+    const custom = mode("Custom access", !useDefaults, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
+    custom.disabled = useDefaults && (!host.scoped || !host.inventory || host.inventory.truncated);
     const editor = element("div", "");
     const note = element("small", "");
     const forms = element("div", "", "form-trust");
     const warning = element("small", "");
     const trust = check(forms, "Trust this app to confirm Ask calls", key.trusted_hosts?.includes(host.id) || false);
     trust.parentElement.append(hint("Trust this app", "The app using this key must show a confirmation form to a person. An app can answer automatically. Enable only for a trusted integration, and never share its key."));
-    let read;
+    let resources;
     const sync = () => {
       body.hidden = !box.checked;
-      editor.hidden = full.checked;
       if (custom.disabled) {
         note.textContent = "Custom access needs a complete resource list. Connect or update the host and refresh.";
-      } else if (full.checked) {
-        note.textContent = wasFull
-          ? "Choose Custom access to edit permissions for this key."
-          : "Saving replaces custom rules for this key. Local limits still apply to current and future resources.";
       } else {
-        note.textContent = wasFull
-          ? "Starting from current host permissions. Tools with unknown permissions default to Deny. Review before saving."
-          : "New tools default to Deny. Changes apply when you save.";
+        note.textContent = full.checked && !useDefaults ? "Saving replaces this key’s custom rules." : "";
       }
-      if (host.inventory?.resources.some(item => item.discovery === "auto")) {
-        note.textContent += full.checked ? " Full access excludes auto-discovered tools." : " Choose permissions under each auto-discovered service.";
-      }
+      note.hidden = !note.textContent;
       warning.textContent = !trust.checked ? "Ask calls are blocked for this key on this host."
         : !host.elicitation ? "Ask requires a connected host with confirmation support."
         : "Ask requires a one-time confirmation in the chat. The app must support MCP forms.";
-      if (box.checked && !editor.hidden && !read) {
-        const initial = wasFull ? customDefaults(host) : key.rules?.[host.id] || {};
-        read = resourceEditor(editor, host, initial);
+      if (box.checked && !resources) {
+        const initial = useDefaults && host.inventory ? customDefaults(host) : key.rules?.[host.id] || {};
+        resources = resourceEditor(editor, host, initial, key, full, trust);
       }
+      resources?.sync();
     };
     box.addEventListener("change", sync);
     trust.addEventListener("change", sync);
     modes.addEventListener("change", sync);
     sync();
-    body.append(modes, note, forms, warning, editor);
+    body.append(modes, note, editor, forms, warning);
     group.append(body);
     panel.append(group);
     editors.push(access => {
       if (!box.checked) return;
       access.hosts.push(host.id);
+      const previous = key.trusted_mcp?.[host.id] || {};
+      if (Object.keys(previous).length !== Object.keys(resources.pins).length ||
+          Object.keys(resources.pins).some(name => previous[name] !== resources.pins[name])) {
+        access.trusted_mcp[host.id] = resources.pins;
+      }
       if (trust.checked) access.trusted_hosts.push(host.id);
       if (full.checked) {
         // Preserve unchanged grants without overriding newer restrictions from another tab.
         if (!wasFull) access.full_access.push(host.id);
         return;
       }
-      access.rules[host.id] = read();
+      access.rules[host.id] = resources.read();
     });
   }
   if (!editors.length) panel.append("Authorize a host to grant access.");
   return () => {
-    const access = {hosts: [], rules: Object.create(null), full_access: [], trusted_hosts: []};
+    const access = {hosts: [], rules: Object.create(null), full_access: [], trusted_hosts: [], trusted_mcp: Object.create(null)};
     for (const edit of editors) edit(access);
     return access;
   };

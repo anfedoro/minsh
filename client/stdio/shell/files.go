@@ -15,9 +15,10 @@ import (
 
 type volume struct {
 	model.Mount
-	grant map[string]string
-	fs    *filesystem.Service
-	svc   *service
+	grant     map[string]string
+	inherited *observedCatalog
+	fs        *filesystem.Service
+	svc       *service
 }
 
 func (v *volume) allowed(action string) bool { return slices.Contains(v.Permissions, action) }

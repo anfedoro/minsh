@@ -243,7 +243,7 @@ To rehearse verification with a local tag and its downloaded assets,
 without Docker or registry credentials, run
 
 ```sh
-python3.14 -m deploy.publish_server v0.3.2 --check dist/download
+python3.14 -m deploy.publish_server v0.3.3 --check dist/download
 ```
 
 GitHub Actions loads the signed Linux amd64 image and pushes it using
@@ -257,7 +257,7 @@ On the first publication, open **Packages → minsh-server → Package settings*
 on GitHub and change visibility to **Public** for anonymous pulls. Confirm
 the version tag works without credentials before advertising it. To retry
 or publish a previously signed release, use **Actions → Publish MINSH Server
-→ Run workflow** on `main` and enter its server tag, for example `v0.3.2`.
+→ Run workflow** on `main` and enter its server tag, for example `v0.3.3`.
 The workflow leaves the original release assets intact.
 
 ## MINSH Verify
@@ -344,7 +344,7 @@ Missing or inconsistent cache counters are reported as unknown.
 
 ## Standalone clients
 
-The [client download](https://github.com/anfedoro/minsh/releases/tag/client-v0.3.2)
+The [client download](https://github.com/anfedoro/minsh/releases/tag/client-v0.3.3)
 contains the cross-platform installer, six binaries and a separate signed
 manifest. Keep these files outside the matching server distribution.
 The short commands in the README trust the installer from the project's
@@ -355,7 +355,7 @@ and `SHA256SUMS.sig` to an empty directory.
 
 ```sh
 ssh-keygen -Y verify -f "$HOME/.config/minsh-release/allowed_signers" \
-  -I minsh -n minsh-clients-0.3.2 -s SHA256SUMS.sig < SHA256SUMS
+  -I minsh -n minsh-clients-0.3.3 -s SHA256SUMS.sig < SHA256SUMS
 grep '  install$' SHA256SUMS | sha256sum -c -
 ```
 
@@ -366,23 +366,23 @@ Stop if either check fails. Run `sh ./install --stage` on Linux or macOS,
 or `& ([scriptblock]::Create((Get-Content -Raw .\install))) --stage` in
 PowerShell to download without enrollment. Omit `--stage` for a new host.
 
-To reproduce client 0.3.2, run the following in a current checkout on
+To reproduce client 0.3.3, run the following in a current checkout on
 Linux with Python 3.14 and Go 1.27.1. The repository must contain the
 client release commit. Use a fresh output directory.
 
 ```sh
 set -eu
-commit=$(git rev-parse --verify "client-v0.3.2^{commit}")
+commit=$(git rev-parse --verify "client-v0.3.3^{commit}")
 mkdir -p dist
 mkdir dist/client-src
 git archive "$commit" | tar -xf - -C dist/client-src
 python3.14 - <<'PYTHON'
 from pathlib import Path
 from deploy.build import source_archive
-source_archive(Path("dist/client-src").resolve(), Path("dist/minsh-client-0.3.2.tar.gz"))
+source_archive(Path("dist/client-src").resolve(), Path("dist/minsh-client-0.3.3.tar.gz"))
 PYTHON
-python3.14 -m deploy.build_clients dist/minsh-client-0.3.2.tar.gz dist/clients \
-  --version 0.3.2 --commit "$commit"
+python3.14 -m deploy.build_clients dist/minsh-client-0.3.3.tar.gz dist/clients \
+  --version 0.3.3 --commit "$commit"
 ```
 
 The builder compares the complete archive with the Git tree, builds six

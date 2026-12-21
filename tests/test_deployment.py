@@ -435,17 +435,18 @@ async def exercise_installation(tmp_path, port, proxy):
 import asyncio
 import os
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 mcp = FastMCP("mail",instructions="Read-only fixture mailbox")
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 def list_mail() -> dict[str, list[dict[str, str]]]:
     return {"messages": [
         {"subject":subject, "body":"FixtureBody"} for subject in
         ("FixtureSubjectB", "FixtureSubjectA", "FixtureSubjectB")
     ]}
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
 async def read_mail(message: str) -> dict[str, str]:
     if message == "permission-check":
         with Path(__file__).with_suffix(".calls").open("a") as calls:
@@ -465,7 +466,7 @@ async def read_mail(message: str) -> dict[str, str]:
             raise TimeoutError
     return {"subject":message}
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
 def send_mail() -> str:
     Path(__file__).with_suffix(".sent").touch()
     return "forbidden"
@@ -1208,6 +1209,40 @@ mcp.run(transport="stdio")
                 assert ("confirmation required" in result.content[0].text) == (rule == "auto-ask")
                 assert (await run("/demo.host/archive.mcp/bin/send_mail")).isError
             assert calls.read_text() == "11111"
+            service = next(r for r in inventory if r["path"] == "archive.mcp")
+            pins = {host: {"archive.mcp": service["provider_id"]}}
+            grant = dict(id=key.split("_")[1], hosts=[host], rules={}, full_access=[host])
+            await change("grant-hosts", **grant)
+            assert (await run(call)).isError
+            await change("grant-hosts", **grant, trusted_mcp=pins)
+            state = (await http.get("/admin/state")).json()
+            assert next(k for k in state["keys"] if k["id"] == grant["id"])["trusted_mcp"] == pins
+            assert not (await run(call)).isError
+            assert "confirmation required" in (await run("/demo.host/archive.mcp/bin/list_mail")).content[0].text
+            assert (await run("/demo.host/archive.mcp/bin/send_mail")).isError
+            await change("grant-hosts", **grant, trusted_mcp=pins, trusted_hosts=[host])
+            decisions = iter([False, True])
+
+            async def confirm_default(ctx, params):
+                assert "archive.mcp/bin/list_mail" in params.message
+                return ElicitResult(action="accept", content={"confirmed": next(decisions)})
+
+            async with (
+                streamable_http_client(base + "/mcp", http_client=chat) as (r, w, _),
+                ClientSession(r, w, elicitation_callback=confirm_default) as approved,
+            ):
+                await approved.initialize()
+                for denied in (True, False):
+                    result = await approved.call_tool("minsh", {"command": "/demo.host/archive.mcp/bin/list_mail"})
+                    assert result.isError is denied
+            assert next(decisions, None) is None
+            grant.update(rules={host: {target: "auto-safe"}}, full_access=[])
+            await change("grant-hosts", **grant, trusted_mcp=pins)
+            assert not (await run(call)).isError
+            assert (await run("/demo.host/archive.mcp/bin/list_mail")).isError
+            await change("grant-hosts", **grant, trusted_mcp={host: {}})
+            assert (await run(call)).isError
+            assert calls.read_text() == "1111111"
             assert not archive.with_suffix(".sent").exists()
             # Stop the client before revocation. Exercise the saved credentials
             # with a valid profile so a local config error cannot pass this test.

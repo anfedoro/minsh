@@ -96,14 +96,24 @@ func stop(ctx context.Context, _ Config) error {
 	}
 	return launchctl(ctx, "bootout", target())
 }
-func restart(ctx context.Context, c Config) error {
-	if err := stop(ctx, c); err != nil {
+
+func restart(ctx context.Context, _ Config) error {
+	path, err := agentPath()
+	if err != nil {
 		return err
 	}
-	return start(ctx, c)
+	return restartLaunchAgent(ctx, inspectAgent, func(ctx context.Context) error {
+		return launchctl(ctx, "bootout", target())
+	}, func(ctx context.Context) error {
+		return launchctl(ctx, "bootstrap", domain(), path)
+	})
 }
 
 func inspect(ctx context.Context, _ Config) (State, error) {
+	return inspectAgent(ctx)
+}
+
+func inspectAgent(ctx context.Context) (State, error) {
 	path, err := agentPath()
 	if err != nil {
 		return State{}, err
@@ -114,10 +124,7 @@ func inspect(ctx context.Context, _ Config) (State, error) {
 		return State{}, err
 	}
 	out, err := exec.CommandContext(ctx, "launchctl", "print", target()).CombinedOutput()
-	if err != nil {
-		return State{Installed: true, Detail: "not loaded"}, nil
-	}
-	return parseLaunchctlPrint(string(out)), nil
+	return launchAgentState(string(out), err)
 }
 
 func launchctl(ctx context.Context, args ...string) error {

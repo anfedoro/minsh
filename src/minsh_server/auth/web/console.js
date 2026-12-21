@@ -195,10 +195,14 @@ const ownerConsole = (() => {
     const panel = $("route-detail");
     panel.replaceChildren();
     const heading = element("div", "", "split");
-    heading.append(element("h3", hostName(host)), element("span", custom ? "Custom access" : "Full access", "badge"));
+    heading.append(element("h3", hostName(host)), element("span", custom ? "Custom access" : "Default service settings", "badge"));
     panel.append(heading);
     panel.append(element("small", key.trusted_hosts.includes(host.id) ?
       "Trusted for Ask confirmations" : "Ask confirmations disabled for this key"));
+    for (const [name, pin] of Object.entries(key.trusted_mcp?.[host.id] || {})) {
+      const active = host.inventory?.resources.some(item => item.path === name && item.provider_id === pin);
+      panel.append(element("small", name + (active ? " · Trusted" : " · Trust paused")));
+    }
     if (custom) {
       const rules = Object.entries(key.rules[host.id]);
       const list = element("details", "", "activity");
@@ -206,7 +210,8 @@ const ownerConsole = (() => {
       for (const [path, value] of rules) {
         const row = element("div", "", "summary-row");
         row.append(element("code", path), element("span", value === "x" || value === "auto-x" ? "Allow" :
-          value === "ask" || value === "auto-ask" ? "Ask" : value || "Deny"));
+          value === "ask" || value === "auto-ask" ? "Ask" :
+          value === "auto-safe" ? "Default · Allow" : value === "auto-unsafe" ? "Default · Ask" : value || "Deny"));
         list.append(row);
       }
       if (!rules.length) list.append(element("p", "No resources granted."));

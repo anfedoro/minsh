@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -37,6 +38,7 @@ type Command struct {
 	Detach         bool
 	NewDevice      bool
 	Service        string
+	ServiceAccount string
 	Config         string
 	Init           InitOptions
 }
@@ -170,6 +172,13 @@ func Parse(args []string) (Command, error) {
 		}
 		return c, nil
 	case "service":
+		if len(args) == 4 && args[1] == "install" && args[2] == "--account" {
+			if runtime.GOOS != "windows" || strings.TrimSpace(args[3]) == "" {
+				return Command{}, errors.New("--account requires a Windows service account")
+			}
+			c.ServiceAccount = args[3]
+			args = args[:2]
+		}
 		if len(args) != 2 {
 			return Command{}, errors.New("service requires install, uninstall, start, stop, restart, or status")
 		}

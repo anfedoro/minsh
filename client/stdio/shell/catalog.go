@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +32,11 @@ type catalog struct {
 }
 
 type observedCatalog struct {
-	tools  map[string]string // escaped name to short display description
-	failed bool
+	tools    map[string]string // escaped name to short display description
+	risks    map[string]string
+	provider string
+	revision [32]byte
+	failed   bool
 }
 
 type service struct {
@@ -43,6 +47,59 @@ type service struct {
 	mu         sync.Mutex
 	mount      model.Mount
 	session    *mcp.ClientSession
+	hints      *catalogHints
+	provider   string
+}
+
+func classifyPage(raw []byte) map[string]string {
+	var page struct {
+		Tools []struct {
+			Name        string
+			Annotations map[string]json.RawMessage
+		}
+	}
+	if json.Unmarshal(raw, &page) != nil {
+		return nil
+	}
+	out := make(map[string]string, len(page.Tools))
+	for _, tool := range page.Tools {
+		a := tool.Annotations
+		out[tool.Name] = "unknown"
+		read, destructive, open := string(a["readOnlyHint"]), string(a["destructiveHint"]), string(a["openWorldHint"])
+		switch {
+		case destructive == "true" && read == "false":
+			out[tool.Name] = "harmful"
+		case open != "false":
+			continue
+		case read == "true" && (destructive == "" || destructive == "false"):
+			out[tool.Name] = "safe"
+		case read == "false" && destructive == "false":
+			out[tool.Name] = "unsafe"
+		}
+	}
+	return out
+}
+
+// Bind trust to this executable, invocation and advertised implementation.
+// The console receives only a digest, never the command or its arguments.
+func providerID(command []string, info *mcp.Implementation) string {
+	f, err := os.Open(command[0])
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || info == nil {
+		return ""
+	}
+	h := sha256.New()
+	if _, err = io.Copy(h, f); err != nil {
+		return ""
+	}
+	if json.NewEncoder(h).Encode(command) != nil || json.NewEncoder(h).Encode(info) != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *service) close() {
@@ -106,15 +163,22 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 		client := mcp.NewClient(&mcp.Implementation{Name: "minsh", Version: "1"}, &mcp.ClientOptions{
 			ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { s.observed.Store(nil); s.generation.Add(1) },
 		})
-		sess, err := connectProvider(ctx, client, cmd)
+		if s.mount.Discovery == "auto" {
+			s.hints = &catalogHints{}
+		}
+		sess, err := connectProvider(ctx, client, cmd, s.hints)
 		if err != nil {
 			return nil, downstream
 		}
 		s.session = sess
+		if s.hints != nil {
+			s.provider = providerID(args, sess.InitializeResult().ServerInfo)
+		}
 	}
 	generation := s.generation.Load()
 	cat := &catalog{tools: map[string]*mcp.Tool{}, instructions: s.session.InitializeResult().Instructions, session: s.session}
 	size := len(cat.instructions)
+	risks := map[string]string{}
 	cursor := ""
 	for page := 0; page < 64; page++ {
 		list, err := s.session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
@@ -126,6 +190,12 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 		size += len(b)
 		if e != nil || size > maxText {
 			return nil, limit
+		}
+		var hints map[string]string
+		if s.hints != nil {
+			s.hints.Lock()
+			hints = s.hints.page
+			s.hints.Unlock()
 		}
 		for _, tool := range list.Tools {
 			if tool == nil {
@@ -146,10 +216,20 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 				return nil, limit
 			}
 			cat.tools[name] = tool
+			if s.hints != nil {
+				risk := hints[tool.Name]
+				if risk == "" {
+					risk = "unknown"
+				}
+				risks[name] = risk
+			}
 		}
 		cursor = list.NextCursor
 		if cursor == "" {
-			b, _ := json.Marshal(cat.tools)
+			b, err := json.Marshal([]any{cat.tools, risks, s.provider})
+			if err != nil {
+				return nil, downstream
+			}
 			if s.generation.Load() != generation {
 				return nil, changed
 			}
@@ -164,7 +244,7 @@ func (s *service) snapshot(ctx context.Context) (result *catalog, err error) {
 					}
 					names[name] = desc
 				}
-				s.observed.Store(&observedCatalog{tools: names})
+				s.observed.Store(&observedCatalog{tools: names, risks: risks, provider: s.provider, revision: cat.revision})
 				s.last = cat.revision
 				s.generation.Add(1)
 			}
@@ -382,8 +462,18 @@ func arguments(t *mcp.Tool, c command) (object, error) {
 	return args, nil
 }
 
-func (s *service) prepare(ctx context.Context, c command, current func() bool, mode string) (func(context.Context) (*result, error), error) {
-	cat, e := s.snapshot(ctx)
+// Never apply rules derived from one catalog to a later tools/list reply.
+func (v *volume) snapshot(ctx context.Context) (*catalog, error) {
+	cat, err := v.svc.snapshot(ctx)
+	if err == nil && v.inherited != nil && cat.revision != v.inherited.revision {
+		return nil, changed
+	}
+	return cat, err
+}
+
+func (v *volume) prepareTool(ctx context.Context, c command, current func() bool, mode string) (func(context.Context) (*result, error), error) {
+	s := v.svc
+	cat, e := v.snapshot(ctx)
 	if e != nil {
 		return nil, e
 	}

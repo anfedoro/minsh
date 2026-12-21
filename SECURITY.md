@@ -21,6 +21,11 @@ as able to read the shared files and call all allowed tools on those hosts.
   An allowed tool can read other directories, start processes or change data.
   If you require a read-only host, exclude command runners and restrict
   the provider's OS account or sandbox independently.
+- **Trust this MCP** lets one key inherit defaults from the service's own
+  annotations. Review the provider and its data sources first. The client
+  cannot verify that a tool labeled read-only behaves as advertised.
+  Removing trust leaves explicit tool grants in place. Review those under
+  **Custom access** or remove the host from the key.
 - Treat files, tool descriptions and results as untrusted content. A request
   inside a document cannot authorize the agent to disclose information or
   change another system. Review the privileges of the chat integration too.
@@ -29,7 +34,7 @@ as able to read the shared files and call all allowed tools on those hosts.
 
 | What happened | Action |
 | --- | --- |
-| A chat key was exposed | Revoke that key in **API keys**. Issue a replacement and select its hosts. |
+| A chat key was exposed | Revoke that key in **API & Permissions**. Issue a replacement and select its hosts. |
 | A host was lost | Revoke it in **Hosts**. This removes its assignments from every chat key. Review secrets and external services accessible on the host. |
 | A passkey was lost | Use a trusted backup to remove the missing passkey. If locked out and confident there was no compromise, use `recover --reason lost`. |
 | Someone may have accessed the console | From a trusted server terminal, run the [owner recovery procedure](docs/guide.md#first-sign-in-and-recovery) with `recover`. Review the hosts before pairing them again. |

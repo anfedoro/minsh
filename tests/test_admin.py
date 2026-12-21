@@ -1,6 +1,7 @@
 """Owner setup, recovery and access revocation with isolated SQLite databases."""
 
 import asyncio
+import os
 import sqlite3
 from contextlib import asynccontextmanager
 
@@ -73,6 +74,62 @@ async def test_root_navigation_preserves_mcp_transport(tmp_path):
             response = await client.request(method, url, headers=headers)
             assert response.status_code == 401
             assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.asyncio
+async def test_custom_starts_from_service_defaults(tmp_path):
+    """Run with Playwright and its Chromium, or set MINSH_TEST_CHROMIUM."""
+    pw = pytest.importorskip("playwright.async_api")
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _), pw.async_playwright() as playwright:
+        await setup(client, path)
+        data = await state(client)
+        resources = [
+            dict(kind="filesystem", path="home", mode="lrsip"),
+            dict(kind="mcp", path="test.mcp", discovery="auto", catalog="ready", provider_id="a"*64),
+        ]
+        for risk in ("safe", "unsafe", "harmful", "unknown"):
+            resources.append(dict(kind="tool", discovery="auto", risk=risk,
+                                  path="test.mcp/bin/" + risk, local_mode="allow"))
+        data["hosts"] = [dict(id="host", name="demo.host", online=True, scoped=True,
+                              status="ACTIVE", usage={}, tool_modes=True, elicitation=True,
+                              inventory=dict(resources=resources))]
+        data["keys"] = [dict(id="key", label="Test", hosts=["host"], rules={}, trusted_hosts=[])]
+        saved = []
+
+        async def route(r):
+            url = httpx.URL(r.request.url)
+            if url.path == "/admin/state":
+                await r.fulfill(json=data)
+            elif url.path == "/admin/grant-hosts":
+                saved.append(r.request.post_data_json)
+                data["keys"][0].update(saved[-1])
+                await r.fulfill(json={})
+            else:
+                asset = await client.get(url.path)
+                await r.fulfill(body=asset.content, content_type=asset.headers["content-type"])
+
+        browser = await playwright.chromium.launch(executable_path=os.getenv("MINSH_TEST_CHROMIUM"))
+        page = await browser.new_page(viewport={"width": 390, "height": 850})
+        page.set_default_timeout(5000)
+        await page.route("**/*", route)
+        await page.goto(ORIGIN + "/admin?section=keys")
+        key = page.locator("#key-list")
+        await key.get_by_text("Test", exact=True).click()
+        await key.get_by_label("Trust test.mcp for this key").check()
+        await key.get_by_text("1 allowed · 1 ask · 2 denied").wait_for()
+        await key.get_by_role("radio", name="Custom access").check()
+        await key.locator(".discovered summary").click()
+        assert await key.locator(".discovered select").evaluate_all(
+            "items => items.map(e => e.selectedOptions[0].textContent)"
+        ) == ["Default · Allow", "Default · Ask", "Deny", "Deny"]
+        await key.locator(".discovered select").first.select_option("deny")
+        await key.get_by_text("Save access").click()
+        await page.get_by_text("Host access updated.").wait_for()
+        assert saved[0]["rules"] == {"host": {"home": "lrsip", "test.mcp/bin/unsafe": "auto-unsafe"}}
+        assert saved[0]["trusted_mcp"] == {"host": {"test.mcp": "a"*64}}
+        await key.get_by_text("0 allowed · 1 ask · 3 denied").wait_for()
+        await browser.close()
 
 
 @pytest.mark.asyncio
@@ -520,6 +577,9 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
             {"full_access": [target]},
             {"trusted_hosts": ["other"]},
             {"trusted_hosts": True},
+            {"trusted_mcp": {"other": {}}},
+            {"trusted_mcp": {target: {"service.mcp": "a" * 64}}},
+            {"trusted_mcp": {target: True}},
             {"full_access": [target], "rules": rules},
             {"full_access": ["other"], "rules": {}},
             {"full_access": [target, target], "rules": {}},

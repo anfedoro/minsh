@@ -64,7 +64,7 @@ func (e *Engine) listing(ctx context.Context, who, dir string, parts []string, l
 			add("AGENTS.md", "documentation", "Service instructions")
 			add("bin", "directory", "Callable tools")
 		} else if len(parts) == 3 && parts[2] == "bin" {
-			cat, err := v.svc.snapshot(ctx)
+			cat, err := v.snapshot(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -109,7 +109,7 @@ func (e *Engine) read(ctx context.Context, who string, c command, o options) (*r
 	if v.fs != nil {
 		return v.cat(ctx, c.target, relative(p), o)
 	}
-	cat, err := v.svc.snapshot(ctx)
+	cat, err := v.snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

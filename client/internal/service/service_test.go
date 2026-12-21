@@ -1,14 +1,61 @@
 package service
 
 import (
+	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestLaunchAgentRestartWaitsForReplacement(t *testing.T) {
+	old := State{Installed: true, Loaded: true, Running: true, PID: 41}
+	down := State{Installed: true}
+	next := State{Installed: true, Loaded: true, Running: true, PID: 42}
+	states := []State{old, old, down, down, old, next}
+	var calls []string
+	err := restartLaunchAgent(t.Context(), func(context.Context) (State, error) {
+		calls = append(calls, "print")
+		s := states[0]
+		states = states[1:]
+		return s, nil
+	}, func(context.Context) error {
+		calls = append(calls, "bootout")
+		return nil
+	}, func(context.Context) error {
+		calls = append(calls, "bootstrap")
+		return nil
+	})
+	if err != nil || strings.Join(calls, " ") != "print bootout print print bootstrap print print print" {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestLaunchAgentRestartFailures(t *testing.T) {
+	failed := errors.New("exit status 1")
+	if s, err := launchAgentState("Bad request.\nCould not find service \"org.minsh.client\" in domain for user gui: 501", failed); err != nil || s.Loaded || !s.Installed {
+		t.Fatal(s, err)
+	}
+	if _, err := launchAgentState("operation not permitted", failed); !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	for _, loaded := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
+		var booted, started bool
+		err := restartLaunchAgent(ctx, func(context.Context) (State, error) {
+			return State{Installed: true, Loaded: loaded}, nil
+		}, func(context.Context) error { booted = true; return nil }, func(context.Context) error { started = true; return nil })
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || booted != loaded || started == loaded {
+			t.Fatal(loaded, booted, started, err)
+		}
+	}
+}
 
 func TestSystemdUnitQuotesEveryArgumentAndUsesUserTarget(t *testing.T) {
 	cfg := Config{Executable: "/home/user/bin/mcp client", ConfigPath: `/home/user/a"b/config.toml`, StateDir: "/home/user/state/$tmp%name"}

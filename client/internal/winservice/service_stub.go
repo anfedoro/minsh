@@ -11,7 +11,8 @@ import (
 
 var ErrUnsupported = errors.New("Windows Service Control Manager is unavailable on this platform")
 
-type Config struct{ Name, DisplayName, Description, Executable, ConfigPath, StateDir string }
+func DomainController() bool { return false }
+
 type Runtime func(context.Context) error
 
 func Install(Config) error              { return ErrUnsupported }

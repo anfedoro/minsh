@@ -1,9 +1,26 @@
 package cli
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestClientPlatformServiceAccountArgument(t *testing.T) {
+	cmd, err := Parse([]string{"service", "install", "--account", "DOMAIN\\reader$"})
+	if runtime.GOOS == "windows" {
+		if err != nil || cmd.ServiceAccount != "DOMAIN\\reader$" || cmd.Service != "install" {
+			t.Fatal(cmd, err)
+		}
+	} else if err == nil {
+		t.Fatal("accepted a Windows account on another platform")
+	}
+	for _, op := range []string{"status", "start", "restart", "stop", "uninstall"} {
+		if _, err := Parse([]string{"service", op, "--account", "DOMAIN\\reader$"}); err == nil {
+			t.Errorf("unexpected account argument for %s", op)
+		}
+	}
+}
 
 func TestParseCommandsAndGlobalOptions(t *testing.T) {
 	tests := []struct {

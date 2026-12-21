@@ -14,11 +14,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type Config struct{ Name, DisplayName, Description, Executable, ConfigPath, StateDir string }
 type Runtime func(context.Context) error
 
 const (
-	scManagerAllAccess     = 0xF003F
 	serviceAllAccess       = 0xF01FF
 	serviceWin32OwnProcess = 0x10
 	serviceAutoStart       = 0x2
@@ -34,7 +32,6 @@ const (
 var advapi32 = syscall.NewLazyDLL("advapi32.dll")
 var (
 	openSCManager      = advapi32.NewProc("OpenSCManagerW")
-	createService      = advapi32.NewProc("CreateServiceW")
 	openService        = advapi32.NewProc("OpenServiceW")
 	deleteService      = advapi32.NewProc("DeleteService")
 	startService       = advapi32.NewProc("StartServiceW")
@@ -58,9 +55,22 @@ func handle(name string, access uintptr) (syscall.Handle, error) {
 	}
 	return syscall.Handle(svc), nil
 }
+func DomainController() bool {
+	const verNTDomainController = 2
+	return windows.RtlGetVersion().ProductType == verNTDomainController
+}
+
 func Install(c Config) error {
 	if c.Name == "" || c.Executable == "" {
 		return errors.New("service name and executable are required")
+	}
+	account, err := serviceAccount(c, DomainController())
+	if err != nil {
+		return err
+	}
+	identity, err := windows.UTF16PtrFromString(account)
+	if err != nil {
+		return err
 	}
 	exe, err := filepath.Abs(c.Executable)
 	if err != nil {
@@ -74,18 +84,21 @@ func Install(c Config) error {
 	if err != nil {
 		return err
 	}
-	mgr, _, e := openSCManager.Call(0, 0, scManagerAllAccess)
-	if mgr == 0 {
-		return e
+	mgr, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CREATE_SERVICE)
+	if err != nil {
+		return err
 	}
-	defer closeServiceHandle.Call(mgr)
+	defer windows.CloseServiceHandle(mgr)
 	bin := fmt.Sprintf("\"%s\" --service --config %s --state-dir %s", exe, quote(cfg), quote(state))
-	svc, _, e := createService.Call(mgr, uintptr(unsafe.Pointer(utf16(c.Name))), uintptr(unsafe.Pointer(utf16(value(c.DisplayName, c.Name)))), serviceAllAccess, serviceWin32OwnProcess, serviceAutoStart, serviceErrorNormal, uintptr(unsafe.Pointer(utf16(bin))), 0, 0, 0, 0, 0)
-	if svc == 0 {
-		return e
+	// Both virtual and managed identities require a NULL password. A NULL
+	// identity would silently select LocalSystem, so never retry without it.
+	svc, err := windows.CreateService(mgr, utf16(c.Name), utf16(value(c.DisplayName, c.Name)),
+		windows.SERVICE_QUERY_STATUS, serviceWin32OwnProcess, serviceAutoStart, serviceErrorNormal,
+		utf16(bin), nil, nil, nil, identity, nil)
+	if err != nil {
+		return fmt.Errorf("create service with the selected account: %w", err)
 	}
-	closeServiceHandle.Call(svc)
-	return nil
+	return windows.CloseServiceHandle(svc)
 }
 func quote(s string) string {
 	if s == "" {

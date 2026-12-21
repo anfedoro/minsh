@@ -74,7 +74,7 @@ def encode_rules(rules):
             or not isinstance(mode, str)
         ):
             raise HTTPException(400, "Invalid resource path.")
-        if mode in ("x", "ask", "auto-x", "auto-ask"):
+        if mode in ("x", "ask", "auto-x", "auto-ask", "auto-safe", "auto-unsafe"):
             if len(parts) != 3 or not parts[0].endswith(".mcp") or parts[1] != "bin":
                 raise HTTPException(400, "Select a specific MCP tool.")
             canonical[path] = mode
@@ -83,6 +83,28 @@ def encode_rules(rules):
             raise HTTPException(400, "Invalid permissions.")
         canonical[path] = "".join(bit for bit in "lrsip" if bit in mode)
     return json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def provider_grants(data, authorized, existing, router):
+    """Only a live, reviewed identity may add trust. Offline revocation is valid."""
+    previous = {row["connector_id"]: json.loads(row["trusted_mcp"]) for row in existing}
+    selections = data.get("trusted_mcp", {})
+    if not isinstance(selections, dict) or not selections.keys() <= authorized.keys():
+        raise HTTPException(400, "Invalid MCP service selection.")
+    result = {}
+    for host in authorized:
+        old = previous.get(host, {})
+        pins = selections.get(host, old)
+        if not isinstance(pins, dict) or len(pins) > 512:
+            raise HTTPException(400, "Invalid MCP service selection.")
+        if pins != old:
+            channel = router.current(authorized[host]) if router else None
+            live = channel.providers() if channel else {}
+            for name, pin in pins.items():
+                if not isinstance(pin, str) or not pin or (old.get(name) != pin and live.get(name) != pin):
+                    raise HTTPException(400, "Refresh and review the current MCP service before trusting it.")
+        result[host] = json.dumps(pins, sort_keys=True, separators=(",", ":"))
+    return result
 
 
 def mount_admin(
@@ -160,7 +182,7 @@ def mount_admin(
             )
             grants = await rows(
                 db,
-                """SELECT key_id, connector_id, rules, trust_forms FROM minsh_host_grants
+                """SELECT key_id, connector_id, rules, trust_forms, trusted_mcp FROM minsh_host_grants
                 JOIN minsh_auth_keys USING(key_id) WHERE principal_id=? AND revoked_at IS NULL""",
                 (principal,),
             )
@@ -226,6 +248,11 @@ def mount_admin(
                     "keys": [
                         dict(
                             k,
+                            trusted_mcp={
+                                g["connector_id"]: json.loads(g["trusted_mcp"])
+                                for g in grants
+                                if g["key_id"] == k["id"] and g["trusted_mcp"] != "{}"
+                            },
                             trusted_hosts=[
                                 g["connector_id"] for g in grants
                                 if g["key_id"] == k["id"] and g["trust_forms"] == 1
@@ -371,7 +398,7 @@ def mount_admin(
                     raise HTTPException(404, "Key not found.")
                 authorized = await rows(
                     db,
-                    """SELECT connector_id FROM connectors JOIN tunnels USING(connector_id)
+                    """SELECT connector_id,tunnel_id,credential_generation FROM connectors JOIN tunnels USING(connector_id)
                     WHERE owner_principal_id=? AND status='ACTIVE'""",
                     (principal,),
                 )
@@ -379,10 +406,13 @@ def mount_admin(
                     raise HTTPException(400, "Unknown or revoked host.")
                 existing = await rows(
                     db,
-                    "SELECT connector_id,rules,trust_forms FROM minsh_host_grants WHERE key_id=?",
+                    "SELECT connector_id,rules,trust_forms,trusted_mcp FROM minsh_host_grants WHERE key_id=?",
                     (target,),
                 )
                 previous = {r["connector_id"] for r in existing}
+                providers = provider_grants(data, {
+                    r["connector_id"]: r for r in authorized if r["connector_id"] in selected
+                }, existing, router)
                 # Old console versions omit the entire map. The resource editor
                 # must never silently turn a missing rule into a new broad grant.
                 if "rules" in data and set(selected) - previous - set(limits):
@@ -397,11 +427,14 @@ def mount_admin(
                         events.append(("grant-full-access" if rules is None else "change-rules", host))
                     if trust != row["trust_forms"]:
                         events.append(("trust-forms" if trust else "disable-forms", host))
-                    if rules != row["rules"] or trust != row["trust_forms"]:
+                    pin_changed = providers[host] != row["trusted_mcp"]
+                    if pin_changed:
+                        events.append(("change-mcp-trust", host))
+                    if rules != row["rules"] or trust != row["trust_forms"] or pin_changed:
                         await db.execute(
-                            """UPDATE minsh_host_grants SET rules=?,trust_forms=?,grant_id=hex(randomblob(16))
+                            """UPDATE minsh_host_grants SET rules=?,trust_forms=?,trusted_mcp=?,grant_id=hex(randomblob(16))
                                WHERE key_id=? AND connector_id=?""",
-                            (rules, trust, target, host),
+                            (rules, trust, providers[host], target, host),
                         )
                 for host in previous - set(selected):
                     events.append(("remove-access", host))
@@ -413,10 +446,12 @@ def mount_admin(
                     events.append(("grant-rules" if limits.get(host) is not None else "grant-host", host))
                     if host in trusted:
                         events.append(("trust-forms", host))
+                    if providers[host] != "{}":
+                        events.append(("change-mcp-trust", host))
                     await db.execute(
-                        """INSERT INTO minsh_host_grants(key_id,connector_id,grant_id,rules,trust_forms)
-                        VALUES(?,?,hex(randomblob(16)),?,?)""",
-                        (target, host, limits.get(host), host in trusted),
+                        """INSERT INTO minsh_host_grants(key_id,connector_id,grant_id,rules,trust_forms,trusted_mcp)
+                        VALUES(?,?,hex(randomblob(16)),?,?,?)""",
+                        (target, host, limits.get(host), host in trusted, providers[host]),
                     )
             elif action == "revoke-key":
                 if not await keys.revoke_in(db, principal, target):

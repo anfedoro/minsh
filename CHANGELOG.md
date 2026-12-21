@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.3
+
+- **MCP service defaults.** In **API & Permissions**, choose which discovered
+  services to trust for each key and host. MINSH maps explicit, closed-world
+  read-only hints to **Allow** and non-destructive changes to **Ask**.
+  Destructive, external and unclassified operations default to **Deny**.
+  Existing keys gain no trust on upgrade. Update both server and client.
+- **Permission editor.** **Default service settings** replaces **Full access**.
+  Switching to **Custom access** starts with the current folder permissions
+  and trusted service defaults. Expand a service to review individual tools.
+  Confirmation still requires a separately trusted chat app.
+- **macOS restart.** `minsh service restart` waits for the old LaunchAgent
+  to unload and a replacement process to start. A failed status query or
+  timeout now reports an error. Check tunnel connectivity separately.
+- **Windows setup.** Sharing your own profile during `init` now excludes
+  `AppData` and `NTUSER.*`. This fixes setup with the default client state
+  directory while keeping the private directory check in place. Existing
+  profiles are unchanged.
+- **Windows service installation change.** New registrations require an
+  explicit `--account`. MINSH no longer defaults to LocalSystem. Domain
+  controllers show a warning and reject virtual service accounts.
+  Review [service permissions](docs/guide.md#windows-service-accounts)
+  before starting. Upgrading an existing service keeps its identity.
+- **Configuration diagnostics.** Client TOML syntax errors include the line,
+  column and a short hint. Type errors include the line when available.
+  Diagnostics omit the original text, keys and values.
+
 ## 0.3.2
 
 - **Automatic MCP tool discovery.** Set `discovery = "auto"` on a configured

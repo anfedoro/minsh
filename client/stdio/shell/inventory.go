@@ -85,6 +85,9 @@ func (e *Engine) Inventory() object {
 					row["catalog"] = "failed"
 				default:
 					row["catalog"] = "ready"
+					if seen.provider != "" {
+						row["provider_id"] = seen.provider
+					}
 					ids = slices.Sorted(maps.Keys(seen.tools))
 				}
 			} else {
@@ -110,6 +113,9 @@ func (e *Engine) Inventory() object {
 					item["available"] = ok
 					if v.Discovery == "auto" {
 						item["description"] = desc
+						if risk := seen.risks[id]; risk != "" {
+							item["risk"] = risk
+						}
 					}
 				}
 				rows = append(rows, item)

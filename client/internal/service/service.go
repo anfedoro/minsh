@@ -24,6 +24,7 @@ const (
 )
 
 type Config struct {
+	Account    string
 	Executable string
 	ConfigPath string
 	StateDir   string

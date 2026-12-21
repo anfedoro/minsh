@@ -38,8 +38,12 @@ jobs:
       - name: Rebuild, compare packages and run native tests
         run: uv run --no-project --python 3.14 python -IB deploy/verify.py dist/ci
 
-  windows-client:
-    runs-on: windows-2025
+  platform-client:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -49,6 +53,9 @@ jobs:
         with:
           go-version-file: client/go.mod
           cache: false
-      - name: Check Windows profile permissions, job locking and file access
+      - name: Check profile permissions, diagnostics, service control and file access
         working-directory: client
-        run: go test -run TestClientPlatform ./internal/fssecure ./stdio/shell
+        run: >-
+          go test -run 'TestClientPlatform|TestLaunchAgent|TestLaunchctlPrint|TestQuoteWindowsCommandLineArguments'
+          ./internal/cli ./internal/config ./internal/onboarding ./internal/service
+          ./internal/winservice ./internal/fssecure ./stdio/shell

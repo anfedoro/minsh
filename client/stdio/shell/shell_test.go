@@ -106,6 +106,8 @@ func TestProvider(t *testing.T) {
 	})
 	for _, name := range []string{"search", "forbidden"} {
 		tool := &mcp.Tool{Name: name, Description: "Lookup", InputSchema: object{"type": "object", "properties": object{"query": object{"type": "string"}, "limit": object{"type": "integer", "minimum": 1}}, "required": []string{"query"}, "additionalProperties": false}}
+		closed := false
+		tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: name == "search", DestructiveHint: &closed, OpenWorldHint: &closed}
 		s.AddTool(tool, func(ctx context.Context, r *mcp.CallToolRequest) (*result, error) {
 			f, e := os.OpenFile(os.Args[len(os.Args)-1], os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 			if e != nil {

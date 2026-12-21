@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -69,7 +70,56 @@ func (w *childInput) Close() error {
 	return nil
 }
 
-func connectProvider(ctx context.Context, client *mcp.Client, cmd *exec.Cmd) (*mcp.ClientSession, error) {
+// The SDK decodes an absent readOnlyHint as false. Inspect only tools/list
+// replies before decoding so missing hints can never qualify for Ask.
+type catalogTransport struct {
+	mcp.Transport
+	hints *catalogHints
+}
+
+func (t catalogTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	conn, err := t.Transport.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &catalogConnection{Connection: conn, hints: t.hints}, nil
+}
+
+type catalogConnection struct {
+	mcp.Connection
+	hints *catalogHints
+}
+
+// service.snapshot serializes list requests, including paginated lists.
+type catalogHints struct {
+	sync.Mutex
+	id   jsonrpc.ID
+	page map[string]string
+}
+
+func (c *catalogConnection) Write(ctx context.Context, msg jsonrpc.Message) error {
+	if req, ok := msg.(*jsonrpc.Request); ok && req.Method == "tools/list" {
+		c.hints.Lock()
+		c.hints.id, c.hints.page = req.ID, nil
+		c.hints.Unlock()
+	}
+	return c.Connection.Write(ctx, msg)
+}
+
+func (c *catalogConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
+	msg, err := c.Connection.Read(ctx)
+	if reply, ok := msg.(*jsonrpc.Response); ok {
+		c.hints.Lock()
+		if reply.ID == c.hints.id {
+			c.hints.page = classifyPage(reply.Result)
+			c.hints.id = jsonrpc.ID{}
+		}
+		c.hints.Unlock()
+	}
+	return msg, err
+}
+
+func connectProvider(ctx context.Context, client *mcp.Client, cmd *exec.Cmd, hints *catalogHints) (*mcp.ClientSession, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, downstream
@@ -85,7 +135,11 @@ func connectProvider(ctx context.Context, client *mcp.Client, cmd *exec.Cmd) (*m
 		return nil, downstream
 	}
 	w := &childInput{WriteCloser: in, cmd: cmd}
-	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: boundedInput(out, maxOutput+65536), Writer: w}, nil)
+	var transport mcp.Transport = &mcp.IOTransport{Reader: boundedInput(out, maxOutput+65536), Writer: w}
+	if hints != nil {
+		transport = catalogTransport{transport, hints}
+	}
+	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		out.Close()
 		w.Close()

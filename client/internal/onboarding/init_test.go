@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"minsh/client/internal/config"
+	"minsh/client/internal/model"
 )
 
 func TestInitializeWritesPrivateConfigAndStateDirectory(t *testing.T) {
@@ -207,7 +208,27 @@ func TestShareIncludesReadOnlyServiceAndRejectsClientFiles(t *testing.T) {
 	}
 }
 
-func TestHomeShareRequiresPrivateSubtrees(t *testing.T) {
+func TestClientPlatformWindowsPrivateSubtree(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(home, "AppData", "Local", "minsh")
+	cfg := filepath.Join(state, "config.toml")
+	m := model.Mount{Name: "home", Type: "filesystem", Path: home, Exclude: homeExclusions("windows")}
+	if err := config.ValidateMounts([]model.Mount{m}, cfg, state); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Excluded("appdata/Local/minsh/config.toml") || !m.ChildExclusions(".")("APPDATA") || !m.Excluded("NTUSER.DAT") || m.Excluded("Documents/example.txt") {
+		t.Fatal("unexpected Windows profile exclusions", m.Exclude)
+	}
+	m.Exclude = []string{"AppData/Local/minsh"}
+	if config.ValidateMounts([]model.Mount{m}, cfg, state) == nil {
+		t.Fatal("narrow exclusion accepted instead of the full private subtree")
+	}
+}
+
+func TestClientPlatformHomeShareRequiresPrivateSubtrees(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +237,10 @@ func TestHomeShareRequiresPrivateSubtrees(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	cfg := filepath.Join(home, ".config", "minsh", "config.toml")
 	state := filepath.Join(home, ".local", "state", "minsh")
+	if runtime.GOOS == "windows" {
+		state = filepath.Join(home, "AppData", "Local", "minsh")
+		cfg = filepath.Join(state, "config.toml")
+	}
 	err = Initialize(cfg, state, InitOptions{NonInteractive: true, Share: home, DeviceName: "dev"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

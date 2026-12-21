@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import secrets
 import sqlite3
 from dataclasses import dataclass, field
@@ -261,7 +262,7 @@ def route(line: str, event=None) -> str:
 
 
 def console_inventory(data):
-    """Project untrusted hello metadata onto a small display-only schema."""
+    """Keep only bounded inventory metadata. The host enforces all grants."""
     if not isinstance(data, dict):
         return None
     platform = {}
@@ -303,8 +304,13 @@ def console_inventory(data):
             row["discovery"] = "auto"
             status = item.get("catalog")
             row["catalog"] = status if status in ("pending", "ready", "failed") else "failed"
+            pin = item.get("provider_id")
+            if row["catalog"] == "ready" and isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin):
+                row["provider_id"] = pin
         if kind == "tool" and resources[parent].get("discovery") == "auto":
             row["discovery"] = "auto"
+            if item.get("risk") in ("safe", "unsafe", "harmful", "unknown"):
+                row["risk"] = item["risk"]
         if kind == "tool" and item.get("local_mode") in ("allow", "ask", "deny"):
             row["local_mode"] = item["local_mode"]
         if kind == "tool" and isinstance(item.get("available"), bool):
@@ -327,6 +333,15 @@ class Channel:
     metadata: dict = field(default_factory=dict)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
     update: ClientUpdate = field(default_factory=ClientUpdate)
+
+    def providers(self):
+        if self.permissions != 2:
+            return {}
+        return {
+            item["path"]: item["provider_id"]
+            for item in (self.inventory or {}).get("resources", [])
+            if item.get("provider_id")
+        }
 
     def retire(self):
         for future in self.pending.values():
@@ -600,6 +615,12 @@ class Router:
         if "rules" not in row or not row.get("grant_id"):
             return fail(), "denied"
         frame = {"type": "request"}
+        pins = json.loads(row.get("trusted_mcp", "{}"))
+        if pins:
+            live = channel.providers()
+            pins = {name: pin for name, pin in pins.items() if pin and live.get(name) == pin}
+            if pins:
+                frame["trusted_mcp"] = pins
         if row["rules"] is not None:
             if channel.permissions not in (1, 2):
                 return fail("Host upgrade required for restricted access"), "denied"
@@ -609,9 +630,15 @@ class Router:
                 return fail(), "denied"
             if not isinstance(rules, dict) or not all(isinstance(m, str) for m in rules.values()):
                 return fail(), "denied"
+            # A stale provider pin or an older client disables inherited rules
+            # without changing the explicit permissions on the rest of the host.
+            rules = {
+                path: mode for path, mode in rules.items()
+                if mode not in ("auto-safe", "auto-unsafe") or path.split("/", 1)[0] in pins
+            }
             if channel.permissions != 2 and any(m in ("ask", "auto-x", "auto-ask") for m in rules.values()):
                 return fail("Host upgrade required for Ask or discovery permissions"), "denied"
-            frame = {"type": "scoped_request", "rules": rules}
+            frame.update(type="scoped_request", rules=rules)
         if channel.permissions == 2:
             frame["permissions"] = channel.permissions
         # Conditional responses are bound to one credential and live socket.

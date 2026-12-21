@@ -1,8 +1,9 @@
 # MINSH user guide
 
-[Quick start](../README.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
+[Quick start](quick-start.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH server and client **0.3.2**.
+This guide covers MINSH **0.3.3**. When upgrading, start with the server.
+Older clients can reconnect while you update each host in **Hosts**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
 
@@ -42,13 +43,19 @@ The host port binds to `127.0.0.1` by default. If a separate reverse proxy
 needs access, set `MINSH_BIND_ADDRESS` to the server's private address and
 restrict the port to that proxy.
 
+If Compose reports that all predefined address pools are fully subnetted,
+ask your Docker administrator for a free subnet that does not overlap your
+routes or Docker networks. Set it for this project's default network in
+`compose.override.yaml` under `networks.default.ipam.config` as a list entry
+with a `subnet` field. Leave other projects' networks in place.
+
 Follow [backup and upgrade](#backup-and-upgrade) for an existing installation.
 When changing installation methods keep the previous project name, volume
 and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.2/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.3/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -254,6 +261,17 @@ state and installs into the `bin` subdirectory. Linux and macOS use
 `~/.local/bin`. Choose an absolute `MINSH_BIN_DIR` to change the destination.
 The installer leaves an existing executable, profile or enrollment in place.
 
+With MINSH 0.3.2 on Windows, choosing your entire user profile can stop
+setup with `mount overlaps private client files`. If no config was saved,
+run `& "$env:LOCALAPPDATA\minsh\bin\minsh.exe" init` in PowerShell.
+Choose a dedicated folder such as `C:\Shared` outside the client directory,
+or leave the folder empty to connect without sharing files. After saving,
+use the same executable with `login` and then `run`.
+
+Starting with 0.3.3, selecting your Windows home directory in `init`
+excludes all of `AppData` and top-level `NTUSER.*` files. Existing profiles
+are unchanged. On a domain controller, leave the folder empty.
+
 To download only, pass `--stage` to the [verified installer](maintainers.md#standalone-clients).
 By default the new binary goes in a `next` directory under the normal binary
 directory. Review the [update steps](#update-or-remove-a-packaged-client)
@@ -262,7 +280,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.3.2 server distribution includes a separate offline installer
+The 0.3.3 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -466,8 +484,10 @@ where possible.
 ### Discover tools in the console
 
 Upgrade both the server and the host client first. Configure the provider
-once on the host. For an existing mount, replace its `allow_tools` list
-with `discovery = "auto"`. Keep its command and environment settings.
+once on the host. Before editing, back up your private config outside
+shared folders and wait for active jobs to finish. For an existing mount,
+replace the entire `allow_tools` list, including the closing `]`, with
+`discovery = "auto"`. Keep its command and environment settings.
 
 ```toml
 [[mounts]]
@@ -477,26 +497,83 @@ command = ["/opt/mcp/codebase-memory-mcp"]
 discovery = "auto"
 ```
 
-1. Set the absolute path to the executable you trust. Run `minsh config validate`
-   and `minsh doctor --providers`. Changing the live config interrupts active jobs.
+1. Set the absolute path to the executable you trust. Run `minsh config validate` and
+   `minsh doctor --providers`. Look for **discovered tool(s)**.
+   **Allowed tool(s)** indicates a manual list.
+   Changing the live config interrupts active jobs.
 2. Open **Hosts → Resources** to check discovery. The connected client starts
    the configured process and requests its tool list without calling any tool.
    It sends names and up to 160 characters of each provider description to
-   the console. It does not scan the host or download software.
-3. In **API & Permissions**, expand the key, choose **Custom access** for
-   this host and expand the service. Filter large lists by name or description.
-   Select **Allow**, **Ask** or **Deny** for each tool and choose **Save access**.
-   **Ask** requires a trusted integration that supports confirmations.
+   the console. Look for **Auto discovery** beside the count after refresh.
+   A plain count with **Local Allow · Not checked** describes configured
+   permissions without a verified live listing. Discovery does not scan
+   the host or download software.
+3. In **API & Permissions**, open the key and find the service on this host.
+   Expand it to review the tools. If you trust the provider to describe their
+   effects accurately, select **Trust this MCP**. Check the counts and choose
+   **Save access**. This affects only this key, host and service.
+   To grant just one tool without trusting the provider’s classifications,
+   select **Custom access**, choose the individual tool and save.
 
-New names start at **Deny**, even on keys with **Full access**. Local stdio
-has no API key grant and cannot use these mounts. Previous manual grants
-do not transfer to discovery mode. An optional local `tool_modes` setting
-such as `{ delete_project = "deny", index_repository = "ask" }` limits all keys.
+With **Default service settings**, the client evaluates the trusted service's
+MCP annotations each time the catalog changes.
+
+| What the service declares | Default |
+|---|---|
+| `readOnlyHint=true`, `openWorldHint=false`, no conflicting destructive hint | Allow |
+| `readOnlyHint=false`, `destructiveHint=false`, `openWorldHint=false` | Ask |
+| Destructive, open-world, missing required hints or conflicting information | Deny |
+
+![A trusted invoice service with one Allow, one Ask and two Deny defaults](service-defaults.png)
+
+In this example, the key can look up an invoice. Adding a note needs a
+confirmation. Deletion stays blocked. Export also stays blocked because
+the provider supplied no safety hints for that tool.
+
+These are provider claims. Read-only tools can disclose private information.
+**Ask** also needs a [trusted chat app](#confirm-an-ask-call-in-the-chat)
+and consent for each call. Without confirmation the call stops.
+
+The client sends a fingerprint of the executable, command and advertised
+implementation. A mismatch suspends automatic permissions until reviewed.
+It cannot detect every change behind a wrapper or remote API. Removing trust
+disables inherited permissions. Review separately granted tools as well.
+The host can cap all keys with `tool_modes`, for example
+`{ delete_project = "deny", index_repository = "ask" }`.
+Local stdio has no key and cannot use auto-discovered mounts.
+Previous manual grants do not transfer to discovery mode.
 
 The client refreshes on tool list changes and polls about once a minute,
 including after failures. An unavailable tool cannot run. A saved grant
 applies again if the same path returns in the same mode. Review grants when
 replacing a provider or reusing its mount name.
+
+### Check a discovered tool
+
+Use a test host, a separate key and a harmless action with non-sensitive
+output. Project names and paths can reach your model. Use an empty test
+profile if these are private. For the Codebase Memory mount above, replace
+`laptop.host` with the test host name in this prompt.
+
+> Use MINSH to call `/laptop.host/codebase.mcp/bin/list_projects` exactly once. Do not retry or use other tools. Report whether the call returned a result, was blocked or failed. Omit project names and paths.
+
+Open **Access map** for that key. Keep a test folder readable throughout.
+In **API & Permissions**, save each change, then retry in a fresh chat.
+Check the call in **Events**. A listing or a help request alone does not
+show that the tool ran.
+
+| Key setting | Expected result for a newly discovered tool |
+|---|---|
+| Default service settings, service trust off | The discovered tool stays unavailable. Use a test host because other local resources may be visible. |
+| Default service settings, trusted MCP | A closed-world read-only tool runs. Clear trust and verify it becomes unavailable again. |
+| Custom access, Deny | The tool cannot run. |
+| Custom access, Allow | The tool returns its result, which may be an empty list. |
+| Ask, with app trust off | The call stops without executing. |
+| Ask, [trusted app with form support](#confirm-an-ask-call-in-the-chat) | Decline once, then approve a fresh request. Only the approved call runs. |
+| Deny again | The next call is blocked. Check that the test file still reads. |
+
+These results assume the local policy permits the tool. A stricter local
+rule still applies. Revoke the test key when finished.
 
 ### Manage an explicit list on the host
 
@@ -568,6 +645,58 @@ device code and tunnel token are managed by the client.
 For a user service on Linux or macOS, use `minsh service install` and
 `minsh service start` instead of `minsh run`. Check `minsh service status`
 and `minsh doctor`. Only one process should own a given job store.
+
+With MINSH 0.3.2 on macOS, if `minsh service status` shows `stopped (not loaded)`
+after a restart, run `minsh service start` and check the status again.
+Look for both `Service: running` and `Tunnel: connected`.
+
+Starting with 0.3.3, `minsh service restart` on macOS waits up to 20 seconds
+for the old job to unload and a new process to run. Check the tunnel separately.
+
+### Windows service accounts
+
+For interactive use, run `minsh run` under a standard user account. Starting
+with 0.3.3, new Windows service installations require an explicit account.
+The installer does not create accounts, assign privileges or change ACLs.
+Upgrading the executable leaves existing service accounts unchanged.
+Review **Log On As** in Windows Services before reusing a service.
+
+1. Use an administrator-controlled executable directory and a dedicated
+   service profile outside user home directories. Pass the same absolute
+   `--config FILE --state-dir DIR` options before `init`, `login` and
+   `service install`. Keep the executable and configuration separate
+   from writable state. Enroll this profile separately.
+2. Register the service as an administrator. On a workstation or member
+   server, use `service install --account 'NT SERVICE\minsh'` for a virtual
+   account. For a managed service account, use
+   `service install --account 'DOMAIN\name$'` with an account already
+   provisioned for this host. MINSH checks the name format only. Windows
+   controls logon. Domain controllers require the managed account form.
+3. Before starting or rebooting, verify **Log on as a service** and grant
+   the service read/execute access to the binary, read access to the config
+   and modify access to its state directory. Review each existing private
+   file, including enrollment files with protected ACLs. The client accepts
+   only the service identity, SYSTEM and built-in Administrators as owners
+   or allowed principals for private files when running as the service.
+   Remove individual setup-user grants. Keep the executable and config
+   protected from modification by the service.
+4. Start the service and check **Hosts** for the enrolled host. Registration
+   alone does not confirm that the service can read its profile or connect.
+
+For Active Directory, prefer a dedicated management host with narrowly
+delegated permissions. Expose specific operations through a reviewed MCP
+service. Avoid general PowerShell command execution and administrator
+profile shares. See [Microsoft's JEA security considerations](https://learn.microsoft.com/en-us/powershell/scripting/security/remoting/jea/security-considerations).
+
+### Troubleshoot client TOML
+
+Run `minsh config validate` before restarting. Starting with 0.3.3, syntax
+errors identify the line and column without printing the input. If the
+parser points to the next line, check the previous line for a missing
+comma, quote or closing bracket. In TOML, use single quotes for literal
+Windows paths such as `path = 'C:\Shared'`. When switching to
+`discovery = "auto"`, remove the entire `allow_tools` array, including
+its final `]`. Run `minsh doctor --providers` after validation.
 
 ### Check the running client
 
@@ -653,10 +782,10 @@ between icons and labels on desktop and opens the menu on mobile.
 ### Inspect a host
 
 Open **Hosts → Resources** on a connected host. Expand a service to see its
-tools, or a folder to see its local rules. In the payment demo,
-`office.host` offers the bank and CRM as separate MCP services.
+tools. The [quick start](quick-start.md) uses two clients with one
+read-only folder each. The letters beside a folder show local permissions.
 
-![Resources on office.host with the bank tool expanded](hosts.png)
+![Resources on archive.host and office.host in MINSH 0.3.3](hosts.png)
 
 The console shows the inventory for the current connection. It does not
 browse files or start providers. **Last seen** reflects the latest catalog.
@@ -671,31 +800,26 @@ the last 50 events without raw keys or command arguments.
 Create a named key for each integration in **API & Permissions**. To edit an existing
 key, expand it under **Active keys**. Check a host and choose its access.
 
-- Switching an existing grant from **Full access** to **Custom access**
-  copies the host's current folder permissions and tool settings into the
-  editor. Automatically discovered tools and tools without a reported
-  local setting start at **Deny**.
-  Review the selection and choose **Save access** to apply it.
-- **Custom access** starts with no permissions on a newly selected host.
-  Grant specific folder operations or individual tools. For text search,
+- **Default service settings** follows local folder permissions, manually
+  listed tools and trusted services, including future additions. Folder
+  access is read-only. Creating, editing and deleting files are disabled.
+  Saving this mode replaces custom rules for this host. Existing **Full
+  access** grants use this mode with no services trusted on upgrade.
+- Switching to **Custom access** copies the current defaults into the editor.
+  Adjust individual tools or folder operations. For text search,
   select List, Read and Search. Add a path such as `workspace/reports`
   to override its parent. A blank subpath rule blocks that path.
-- **Full access** includes locally allowed folders and manually listed
-  tools now and in the future. It excludes services using automatic tool
-  discovery. Saving it replaces custom rules for this host. Local restrictions
-  still apply. Older host-wide grants use this mode.
+  Reopening a saved custom grant keeps your choices. New tools stay denied
+  until you grant them. **Default · Allow** and **Default · Ask** depend
+  on the service remaining trusted and the tool keeping its classification.
 
-For each tool under **Custom access**, compare **Local** (the host limit),
-**Key** (your selection) and **Effective** (the result after saving).
-**Deny** takes precedence over **Ask**, then **Allow**. New tools default
-to **Deny** for this key. Saving all tools as **Deny** keeps the host
-assignment. **Unknown** means the console has no current local policy.
-The client always checks permissions again before running a tool.
+The stricter permission wins. The editor shows the effective result when
+the host restricts a key further. The client checks again before execution.
 
-Here Open WebUI can query invoices on `office.host`. It cannot check bank
-payments or use the other two hosts.
+The quick start key can list, read and search both workspaces. It has
+no image or PDF permission. Only put fictional files in these folders.
 
-![Open WebUI with Custom access to the CRM invoice tool only](api-key.png)
+![Custom access for the Invoice check key on both hosts](api-key.png)
 
 Choose **Save access** to apply edits. A change to a host's permissions
 starts a new job history for that key on that host. Uncheck a host to
@@ -712,7 +836,7 @@ Revoking a host closes its tunnel and requires new enrollment. Use
 
 Use a separate key for each chat app. Under **API & Permissions**, expand the key,
 select the host, enable **Trust this app to confirm Ask calls** and save.
-The switch starts off, including for existing keys with Full access.
+The switch starts off, including for keys using service defaults.
 Enable it only for a client you trust to show the form to a person.
 The app sends the decision and could answer automatically. Local stdio
 uses the application that started the client as its trusted interface.
@@ -953,6 +1077,14 @@ by the server.
 
 ## Upgrade from earlier MINSH builds
 
+When upgrading from 0.3.2, keep the server database and each client profile.
+Update the server first. Existing keys retain their assignments and no MCP
+service becomes trusted automatically. In **Hosts**, choose **Check for updates**
+and **Update to 0.3.3** for one host at a time. Wait for **Updated and
+reconnected** and confirm the client version. On each host, the optional
+`minsh doctor --providers` check verifies its local catalog. Review the
+[service defaults](#discover-tools-in-the-console) before enabling trust.
+
 For three-state tool permissions, update the server first. The new client
 requires permission protocol version 2. Clients from 0.2.0 can still use
 existing grants on the new server. If a key has an **Ask** rule on an
@@ -960,7 +1092,7 @@ older client, the server blocks that key on the entire host until the
 client is updated. Other hosts and keys are unaffected.
 
 For 0.1.x, upgrade the server first, then [update each client](#update-or-remove-a-packaged-client).
-Existing active host grants keep **Full access**. Review them under **API & Permissions**.
+Existing active host grants keep their permissions. Review them under **API & Permissions**.
 Older clients cannot show their resource tree or serve requests with custom
 rules. After both sides are updated, choose **Custom access** to restrict
 a grant. For integrations that read MCP structured content, append `--json`

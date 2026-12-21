@@ -11,7 +11,7 @@ import (
 )
 
 func winConfig(c Config) winservice.Config {
-	return winservice.Config{Name: Name, DisplayName: "MINSH Client", Description: "MINSH Client", Executable: c.Executable, ConfigPath: c.ConfigPath, StateDir: c.StateDir}
+	return winservice.Config{Name: Name, DisplayName: "MINSH Client", Description: "MINSH Client", Executable: c.Executable, ConfigPath: c.ConfigPath, StateDir: c.StateDir, Account: c.Account}
 }
 
 func install(_ context.Context, c Config) error   { return winservice.Install(winConfig(c)) }

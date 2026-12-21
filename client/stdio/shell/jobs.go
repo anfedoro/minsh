@@ -319,7 +319,7 @@ func (e *Engine) jobVisible(ctx context.Context, who, id string, snapshots map[*
 	if len(p) == 4 && p[2] == "bin" {
 		cat, ok := snapshots[v.svc]
 		if !ok {
-			cat, _ = v.svc.snapshot(ctx)
+			cat, _ = v.snapshot(ctx)
 			snapshots[v.svc] = cat
 		}
 		return v.tool(p[3]) && cat != nil && cat.tools[p[3]] != nil

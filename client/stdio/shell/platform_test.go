@@ -12,7 +12,11 @@ import (
 )
 
 func TestClientPlatform(t *testing.T) {
-	dir := t.TempDir()
+	// macOS can expose the temporary directory through /var -> /private/var.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	share := filepath.Join(dir, "shared files")
 	if err := os.MkdirAll(filepath.Join(share, "folder"), 0700); err != nil {
 		t.Fatal(err)

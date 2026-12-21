@@ -406,3 +406,23 @@ func TestDiscoveryPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestClientPlatformTOMLDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ input, position, reason string }{
+		{"[[mounts]]\r\ndiscovery = \"auto\"\r\n]", "line 3, column 1", "stray bracket"},
+		{"[device]\nname = secret_value", "line 2, column 8", "in quotes"},
+		{"[device]\nname = \"secret_value", "line 2", "unterminated"},
+		{"[device]\nname = \"secret_value\"\nname = \"another\"", "line 3", "duplicate"},
+		{"[[mounts]]\ncommand = [\"secret_value\"\n \"other\"]", "line 3", "comma"},
+		{"[[mounts]]\ncommand = \"secret_value\"", "line 2", "array"},
+		{"[[mounts]]\ndiscovery = [\"secret_value\"]", "line 2", "quoted string"},
+		{"[[mounts]]\npath = \"C:\\Users\\secret_value\"", "line 2", "escape"},
+		{"[device]\nname = 'Привет' ]", "line 2, column 17", "stray bracket"},
+		{"[[services]]\n[services.env]\nsecret_key = 123", "line 3", "quoted string"},
+	} {
+		_, err := Decode("config.toml", []byte(tc.input))
+		if err == nil || !strings.Contains(err.Error(), tc.position) || !strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("want %s and %s without raw input, got %v", tc.position, tc.reason, err)
+		}
+	}
+}

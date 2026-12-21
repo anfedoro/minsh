@@ -117,9 +117,13 @@ func Initialize(configPath, stateDir string, options InitOptions, input io.Reade
 		}
 		exclude := []string{"**/.env", "**/.env.*", "**/*.key", "**/.git/**", "**/.ssh/**", "**/*.pem"}
 		if home, err := os.UserHomeDir(); err == nil {
-			if canonical, err := filepath.EvalSymlinks(home); err == nil && canonical == path {
-				exclude = append(exclude, "**/.*", "Library", "**/credentials*", "**/secrets", "**/*.p12", "**/*.pfx", "**/*.db*", "**/*.sqlite*", "**/*backup*")
-				fmt.Fprintln(output, "Home directory selected. Hidden paths and common private files are excluded. Review other personal files before granting chat access.")
+			if homeInfo, err := os.Stat(home); err == nil && os.SameFile(info, homeInfo) {
+				exclude = append(exclude, homeExclusions(runtime.GOOS)...)
+				if runtime.GOOS == "windows" {
+					fmt.Fprintln(output, "Home directory selected. AppData and NTUSER.* are excluded. Review other personal files before granting chat access.")
+				} else {
+					fmt.Fprintln(output, "Home directory selected. Dotfiles and common private files are excluded. Review other personal files before granting chat access.")
+				}
 			}
 		}
 		mounts = append(mounts, model.Mount{Name: "workspace", Type: "filesystem", Path: path, Permissions: []string{"list", "read", "search", "pdf", "image"}, Exclude: exclude})
@@ -211,6 +215,14 @@ func reviewAccess(reader *bufio.Reader, output io.Writer, value model.Config) er
 		return errors.New("setup cancelled, configuration unchanged")
 	}
 	return nil
+}
+
+func homeExclusions(platform string) []string {
+	patterns := []string{"**/.*", "Library", "**/credentials*", "**/secrets", "**/*.p12", "**/*.pfx", "**/*.db*", "**/*.sqlite*", "**/*backup*"}
+	if platform == "windows" {
+		patterns = append(patterns, "AppData", "NTUSER.*")
+	}
+	return patterns
 }
 
 func confirmOverwrite(configPath string, options InitOptions, reader *bufio.Reader, output io.Writer) (bool, error) {

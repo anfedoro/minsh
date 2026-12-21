@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"minsh/client/internal/service"
 	"minsh/client/internal/tunnel"
 	"minsh/client/internal/update"
@@ -30,6 +29,7 @@ type shellRequest struct {
 	Elicitation, Accepted                  bool
 	Challenge                              string
 	Rules                                  map[string]string
+	TrustedMCP                             map[string]string `json:"trusted_mcp"`
 	Permissions                            int
 	Timeout                                int `json:"timeout_seconds"`
 }
@@ -286,12 +286,7 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 					}
 				})
 			}
-			var r *mcp.CallToolResult
-			if msg.Type == "scoped_request" {
-				r = engine.ExecuteScoped(request, msg.Caller, msg.Command, msg.Rules)
-			} else {
-				r = engine.Execute(request, msg.Caller, msg.Command)
-			}
+			r := engine.ExecuteGrant(request, msg.Caller, msg.Command, msg.Rules, msg.TrustedMCP)
 			reply := map[string]any{"type": "result", "id": msg.ID, "result": r}
 			if name := engine.ServiceName(msg.Command); name != "" {
 				reply["service"] = name

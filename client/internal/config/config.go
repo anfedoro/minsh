@@ -201,7 +201,7 @@ func Decode(path string, data []byte) (model.Config, error) {
 	var values fileConfig
 	meta, err := toml.NewDecoder(bytes.NewReader(data)).Decode(&values)
 	if err != nil {
-		return model.Config{}, errors.New("cannot read or parse client TOML")
+		return model.Config{}, tomlDiagnostic(data, err)
 	}
 	if len(meta.Undecoded()) > 0 {
 		return model.Config{}, errors.New("unknown client configuration field")

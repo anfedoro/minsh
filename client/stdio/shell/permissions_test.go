@@ -345,6 +345,68 @@ func TestInventoryIsDisplayOnly(t *testing.T) {
 	}
 }
 
+func TestServiceDefaults(t *testing.T) {
+	for annotations, want := range map[string]string{
+		`{}`:                    "unknown",
+		`{"readOnlyHint":true}`: "unknown",
+		`{"readOnlyHint":true,"openWorldHint":false}`:                          "safe",
+		`{"readOnlyHint":true,"openWorldHint":true}`:                           "unknown",
+		`{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":true}`:   "unknown",
+		`{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false}`: "unsafe",
+		`{"readOnlyHint":false,"destructiveHint":true}`:                        "harmful",
+		`{"openWorldHint":false,"destructiveHint":false}`:                      "unknown",
+		`{"readOnlyHint":false,"openWorldHint":false}`:                         "unknown",
+	} {
+		raw := []byte(`{"tools":[{"name":"read","annotations":` + annotations + `}]}`)
+		if got := classifyPage(raw)["read"]; got != want {
+			t.Errorf("%s: got %s, want %s", annotations, got, want)
+		}
+	}
+}
+
+func TestTrustedDiscovery(t *testing.T) {
+	p, _, counter := fixture(t)
+	raw, err := os.ReadFile(p.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto := strings.Replace(string(raw), `allow_tools=["search"]`, `discovery="auto"`, 1)
+	if err := os.WriteFile(p.ConfigPath, []byte(auto), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := t.Context()
+	e.discover(ctx, true)
+	rows := e.Inventory()["resources"].([]object)
+	if rows[3]["risk"] != "safe" {
+		t.Fatal(rows)
+	}
+	pin := map[string]string{"sample.mcp": rows[1]["provider_id"].(string)}
+	const target = "sample.mcp/bin/search"
+	const cmd = "/demo.host/" + target + " --query test"
+	if !e.ExecuteGrant(ctx, "key", cmd, nil, map[string]string{"sample.mcp": "stale"}).IsError ||
+		!e.ExecuteGrant(ctx, "key", cmd, map[string]string{}, pin).IsError ||
+		!e.ExecuteGrant(ctx, "key", cmd, map[string]string{target: "auto-unsafe"}, pin).IsError {
+		t.Fatal("stale, denied or changed tool granted")
+	}
+	if r := e.ExecuteGrant(ctx, "key", cmd, nil, pin); r.IsError {
+		t.Fatal(show(r))
+	}
+	if r := e.ExecuteGrant(ctx, "key", cmd, map[string]string{target: "auto-safe"}, pin); r.IsError {
+		t.Fatal(show(r))
+	}
+	if err := os.WriteFile(counter+".updated", []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !e.ExecuteGrant(ctx, "key", "ls /demo.host/sample.mcp/bin", nil, pin).IsError {
+		t.Fatal("catalog changed")
+	}
+}
+
 func TestAutoDiscoveryRequiresExplicitGrant(t *testing.T) {
 	p, _, counter := fixture(t)
 	raw, err := os.ReadFile(p.ConfigPath)
@@ -381,6 +443,10 @@ tool_modes={forbidden="deny"}`, 1)
 	const cmd = "/demo.host/" + target + " --query test"
 	if !e.Execute(ctx, "full", cmd).IsError || strings.Contains(show(e.Execute(ctx, "full", "tree /demo.host")), "sample.mcp") {
 		t.Fatal("automatic service exposed without a per-tool grant")
+	}
+	pins := map[string]string{"sample.mcp": rows[1]["provider_id"].(string)}
+	if r := e.ExecuteGrant(ctx, "key", "ls /demo.host/sample.mcp/bin", nil, pins); r.IsError || strings.Contains(show(r), "forbidden") {
+		t.Fatal(show(r))
 	}
 	for _, mode := range []string{"x", "ask", "auto", ""} {
 		if !e.ExecuteScoped(ctx, "key", cmd, map[string]string{target: mode}).IsError {

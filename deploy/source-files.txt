@@ -23,6 +23,7 @@ client/internal/cli/cli.go
 client/internal/cli/cli_test.go
 client/internal/config/config.go
 client/internal/config/config_test.go
+client/internal/config/diagnostics.go
 client/internal/config/mount.go
 client/internal/config/permissions.go
 client/internal/credentials/credentials.go
@@ -72,6 +73,7 @@ client/internal/runtime/runtime.go
 client/internal/runtime/runtime_test.go
 client/internal/runtime/shell.go
 client/internal/runtime/shell_update.go
+client/internal/service/launch_agent.go
 client/internal/service/service.go
 client/internal/service/service_darwin.go
 client/internal/service/service_linux.go
@@ -104,6 +106,8 @@ client/internal/v2/protocol.go
 client/internal/v2/v2_test.go
 client/internal/version/version.go
 client/internal/version/version_test.go
+client/internal/winservice/account.go
+client/internal/winservice/account_test.go
 client/internal/winservice/service_stub.go
 client/internal/winservice/service_windows.go
 client/internal/winservice/service_windows_test.go
@@ -225,12 +229,15 @@ deploy/release-signers
 deploy/server.env.example
 deploy/source-files.txt
 deploy/verify.py
+docs/access-map.png
 docs/api-key.png
 docs/guide.md
 docs/hosts.png
 docs/maintainers.md
 docs/payment-check.gif
 docs/payment-check.mp4
+docs/quick-start.md
+docs/service-defaults.png
 install
 pyproject.toml
 src/minsh_server/__init__.py

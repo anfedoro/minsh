@@ -17,16 +17,72 @@ import (
 // A restricted request gets a private view. Services, worker limits and job
 // storage remain shared; the grant cannot change their local ceilings.
 func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[string]string) *result {
-	if rules == nil || len(rules) > 256 || who == "" {
+	if rules == nil {
 		return failure(unavailable)
+	}
+	return e.ExecuteGrant(ctx, who, line, rules, nil)
+}
+
+// Only the authenticated tunnel supplies provider trust. Missing rules mean
+// Full access, whereas an empty Custom rule set grants nothing.
+func (e *Engine) ExecuteGrant(ctx context.Context, who, line string, rules, trusted map[string]string) *result {
+	if len(rules) > 256 || len(trusted) > 512 || who == "" {
+		return failure(unavailable)
+	}
+	if rules == nil && len(trusted) == 0 {
+		return e.Execute(ctx, who, line)
 	}
 	view := *e
 	view.volumes = make(map[string]*volume)
+	if rules == nil {
+		for name, v := range e.volumes {
+			if v.Discovery != "auto" {
+				view.volumes[name] = v
+			}
+		}
+	}
+	for _, v := range e.automatic {
+		name := v.Node()
+		pin := trusted[name]
+		if pin == "" {
+			continue
+		}
+		seen := v.svc.observed.Load()
+		if seen == nil || seen.failed || seen.provider != pin {
+			continue
+		}
+		copy := *v
+		copy.grant = make(map[string]string)
+		for id, risk := range seen.risks {
+			if risk != "safe" && risk != "unsafe" || v.localToolMode(id) == "deny" {
+				continue
+			}
+			rel := "bin/" + id
+			if rules != nil && rules[name+"/"+rel] != "auto-"+risk {
+				continue
+			}
+			if risk == "safe" {
+				copy.grant[rel] = "x"
+			} else {
+				copy.grant[rel] = "ask"
+			}
+		}
+		if len(copy.grant) > 0 {
+			copy.inherited = seen
+			view.volumes[name] = &copy
+		}
+	}
 	for target, mode := range rules {
+		if !config.ValidRule(target, "") {
+			return failure(unavailable)
+		}
+		if mode == "auto-safe" || mode == "auto-unsafe" {
+			continue
+		}
 		// Keep manual grants distinct across changes of discovery policy.
 		auto := mode == "auto-x" || mode == "auto-ask"
 		toolRule := auto || mode == "x" || mode == "ask"
-		if !config.ValidRule(target, "") || !toolRule && !config.ValidRule(target, mode) {
+		if !toolRule && !config.ValidRule(target, mode) {
 			return failure(unavailable)
 		}
 		name, rel, _ := strings.Cut(target, "/")
@@ -58,7 +114,11 @@ func (e *Engine) ExecuteScoped(ctx context.Context, who, line string, rules map[
 		v.grant[rel] = mode
 	}
 	// Scope jobs and cursors to both the grant generation and its exact rules.
-	raw, _ := json.Marshal([]any{who, rules})
+	scope := []any{who, rules}
+	if len(trusted) > 0 {
+		scope = append(scope, trusted)
+	}
+	raw, _ := json.Marshal(scope)
 	return view.runCommands(ctx, fmt.Sprintf("%x", sha256.Sum256(raw)), line)
 }
 
@@ -81,8 +141,8 @@ func (v *volume) localToolMode(name string) string {
 	return mode
 }
 
-// Automatic discovery delegates selection to explicit per-key grants only.
-// Neither local stdio nor a Full access key carries such a grant.
+// Only ExecuteGrant can apply trusted defaults or explicit per-key grants.
+// Local stdio has neither and cannot call auto-discovered tools.
 func (v *volume) toolMode(name string) string {
 	mode := v.localToolMode(name)
 	if mode == "deny" || v.Discovery == "auto" && v.grant == nil {

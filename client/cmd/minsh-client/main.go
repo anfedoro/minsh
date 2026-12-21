@@ -39,6 +39,7 @@ func (r runner) Chmod(_ context.Context, mode, target string) error {
 }
 
 func (r runner) Init(_ context.Context, options cli.InitOptions) error {
+	warnDomainController()
 	var input io.Reader
 	var closer io.Closer
 	if !options.NonInteractive {
@@ -170,10 +171,18 @@ func (r runner) Service(ctx context.Context, operation string) error {
 	serviceConfig := r.serviceConfig()
 	switch operation {
 	case "install":
+		warnDomainController()
+		serviceConfig.Account = r.command.ServiceAccount
 		if _, err := config.LoadPrivate(r.client.Paths.ConfigPath); err != nil {
 			return fmt.Errorf("load client configuration: %w", err)
 		}
-		return service.Install(ctx, serviceConfig)
+		if err := service.Install(ctx, serviceConfig); err != nil {
+			return err
+		}
+		if serviceConfig.Account != "" {
+			fmt.Fprintln(os.Stderr, "Service registered. Before starting, check service logon rights, private config and state permissions for the selected account. MINSH did not change file permissions.")
+		}
+		return nil
 	case "uninstall":
 		return service.Uninstall(ctx, serviceConfig)
 	case "start":
@@ -188,6 +197,12 @@ func (r runner) Service(ctx context.Context, operation string) error {
 		return err
 	default:
 		return fmt.Errorf("unknown service operation %q", operation)
+	}
+}
+
+func warnDomainController() {
+	if winservice.DomainController() {
+		fmt.Fprintln(os.Stderr, "Warning: this is a domain controller. Prefer a separate management host. Do not share an administrator profile or run MINSH as LocalSystem.")
 	}
 }
 
@@ -241,6 +256,7 @@ func main() {
   minsh login
   minsh run
   minsh service install|start|status|stop|restart|uninstall
+  Windows service install requires --account 'NT SERVICE\minsh' or --account 'DOMAIN\name$' (managed account)
   minsh stdio
   minsh config show|validate
   minsh chmod +/-MODE MOUNT[/PATH]  (lrsip, reserved cwd, x for SERVICE.mcp/bin/TOOL)
