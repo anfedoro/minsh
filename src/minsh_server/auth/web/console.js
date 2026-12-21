@@ -29,6 +29,7 @@ const ownerConsole = (() => {
     calls: "M2 12h5l3-9 4 18 3-9h5",
     denied: "M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM9 12h6",
     error: "M12 3L2 21h20L12 3zM12 9v5m0 3v.2",
+    service: "M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4",
     folder: "M2 5h8l2 3h10v12H2z",
     tool: "M4 6l6 6-6 6m9 0h7"
   };
@@ -396,5 +397,5 @@ const ownerConsole = (() => {
     selectedHost = host;
     routes();
   }
-  return {init, update, selected, showRoute, needsRefresh: name => staleEditors && ["hosts","keys","security"].includes(name)};
+  return {init, update, selected, showRoute, icon, status, needsRefresh: name => staleEditors && ["hosts","keys","security"].includes(name)};
 })();

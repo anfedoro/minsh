@@ -13,10 +13,13 @@ import (
 	"minsh/client/internal/winservice"
 )
 
-func supported(bin string, info os.FileInfo) bool {
+func installationError(bin string, info os.FileInfo) string {
 	// Detached mode tracks the original PID. Windows cannot preserve it on exec.
-	return strings.EqualFold(filepath.Base(bin), "minsh.exe") && os.Getenv("MINSH_CLIENT_DETACHED_CHILD") != "1" &&
-		fssecure.PrivateFile(bin, info) && fssecure.PrivateFile(filepath.Dir(bin), nil)
+	if strings.EqualFold(filepath.Base(bin), "minsh.exe") && os.Getenv("MINSH_CLIENT_DETACHED_CHILD") != "1" &&
+		fssecure.PrivateFile(bin, info) && fssecure.PrivateFile(filepath.Dir(bin), nil) {
+		return ""
+	}
+	return "install"
 }
 
 func move(from, to string) error {

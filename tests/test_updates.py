@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
+import pytest
 from fastapi.testclient import TestClient
 
 from minsh_server.auth.owner import OwnerStore
@@ -57,7 +58,8 @@ def enrolled_host(tmp_path):
         yield client, post, uid, endpoint, headers, hello
 
 
-def test_owner_updates_one_live_client(tmp_path):
+@pytest.mark.parametrize("reason", ["config", "install_directory", "install_binary", "install_owner"])
+def test_owner_updates_one_live_client(tmp_path, reason):
     with enrolled_host(tmp_path) as (client, post, uid, endpoint, headers, hello):
         with client.websocket_connect(endpoint, headers=headers) as ws:
             ws.send_json(hello)
@@ -85,8 +87,8 @@ def test_owner_updates_one_live_client(tmp_path):
             assert post("update-client", id=uid, version="1.0.0").is_success
             frame = ws.receive_json()
             assert frame == {"type": "client_update", "id": frame["id"], "target": "1.0.0"}
-            ws.send_json(dict(result, id=frame["id"], status="config"))
-            assert post("client-status", id=uid).json()["status"] == "config"
+            ws.send_json(dict(result, id=frame["id"], status=reason))
+            assert post("client-status", id=uid).json()["status"] == reason
             assert post("update-client", id=uid, version="1.0.0").status_code == 409
             assert post("revoke-host", id=uid).is_success
             assert post("check-client", id=uid).status_code == 404

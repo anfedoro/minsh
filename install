@@ -37,6 +37,14 @@ fi
 dest=${MINSH_BIN_DIR:-$dest}
 case "$dest" in /*) ;; *) fail "MINSH_BIN_DIR must be absolute." ;; esac
 bin=$dest/minsh
+if [ -d "$dest" ] && [ "$stage" != yes ]; then
+    if [ -n "$(find "$dest" -prune ! -user "$(id -un)" -print)" ]; then
+        echo "Warning: the current account does not own $dest. Remote updates require the client account to own the installation directory." >&2
+    fi
+    if [ -n "$(find "$dest" -prune \( -perm -0020 -o -perm -0002 \) -print)" ]; then
+        echo "Warning: $dest is writable by group or others. Remote updates require a directory without shared write access. Review its permissions or choose a private MINSH_BIN_DIR." >&2
+    fi
+fi
 checksum() {
     if command -v sha256sum >/dev/null 2>&1; then
         sum=$(sha256sum < "$1")

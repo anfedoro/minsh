@@ -289,17 +289,18 @@ function resourceGroup(resource, children, groupName, host) {
   const heading = element(children.length || refresh ? "summary" : "div", "", "mount-heading");
   const label = element("span", "");
   label.append(element("code", resource.path + "/"));
+  if (host) label.prepend(ownerConsole.icon(service ? "service" : "folder"));
   if (resource.description) label.append(element("small", resource.description));
   const unit = service ? "tool" : "rule";
   const count = children.length + " " + unit + (children.length === 1 ? "" : "s");
-  const mode = resource.mode || "No permissions";
+  const mode = host ? folderActions(resource.mode) : resource.mode || "No permissions";
   heading.append(label, element("span", service ? catalogLabel(resource, count) : mode + (children.length ? " · " + count : ""), "mount-meta"));
   group.append(heading);
   if (host?.recovery?.includes(resource.path)) {
     label.append(element("small", "Recovery required · Calls paused until the saved catalog is verified."));
   }
   if (refresh) group.append(serviceButton(host, resource));
-  group.name = groupName;
+  if (!host) group.name = groupName;
   if (!children.length) return group;
 
   group.addEventListener("toggle", () => {
@@ -310,7 +311,7 @@ function resourceGroup(resource, children, groupName, host) {
     list.setAttribute("aria-label", resource.path + (service ? " tools" : " rules"));
     for (const child of children) {
       const row = element("div", "");
-      let detail = child.mode || "No permissions";
+      let detail = host ? folderActions(child.mode) : child.mode || "No permissions";
       if (service) {
         const status = child.available === undefined ? "Not checked" : child.available ? "Last seen" : "Missing from last listing";
         detail = child.discovery === "auto"
@@ -331,8 +332,8 @@ function resourceGroup(resource, children, groupName, host) {
 }
 
 function manualUpdate(platform) {
-  const panel = element("details", "", "manual-update");
-  panel.append(element("summary", "Manual update"),
+  const panel = element("div", "", "manual-update");
+  panel.append(
     element("small", "On this host, run minsh --version first. If it already shows the expected version, restart the client and refresh Hosts."),
     element("small", "If signature or checksum verification failed, stop and verify the release independently before using the installer."),
     element("small", "For a standard installation, wait for jobs to finish, back up your profile and stop the client (minsh service stop or Ctrl+C). Use the same account and install directory."));
@@ -366,6 +367,9 @@ const updateErrors = {
   download: "The download failed. Check connectivity and free space on the host.",
   checksum: "The download did not match the signed checksum. Installation stopped.",
   config: "The new client could not validate the current profile.",
+  install_directory: "The directory containing minsh is writable by group or others. Use a private installation directory or remove shared write access if appropriate, then check again.",
+  install_binary: "The minsh executable is writable by group or others. Review its permissions and remove shared write access before retrying.",
+  install_owner: "The client account must own both minsh and its directory. Check which account runs the client or ask the installation owner to update it.",
   install: "This installation could not be replaced. Check its location and permissions.",
   invalid: "Unexpected response from this client.",
   timeout: "The operation timed out. Refresh Hosts to verify the installed version.",
@@ -373,25 +377,30 @@ const updateErrors = {
 };
 
 function hostControls(host) {
-  const group = document.createDocumentFragment();
   const bar = element("div", "", "client-update");
   const label = element("span", "");
   const check = element("button", "Check for updates", "quiet");
   const apply = element("button", "");
   const note = element("small", "");
   note.setAttribute("role", "status");
-  const manual = manualUpdate(host.inventory?.os);
-  bar.append(label, check, apply);
-  group.append(bar, note, manual, inventoryPanel(host, true));
+  const manual = element("button", "Manual update", "text");
+  function toggleManual(open) {
+    if (open) bar.append(manualUpdate(host.inventory?.os));
+    else bar.querySelector(".manual-update")?.remove();
+    manual.setAttribute("aria-expanded", String(open));
+  }
+  manual.onclick = () => toggleManual(manual.getAttribute("aria-expanded") !== "true");
+  bar.append(label, check, apply, manual, note);
   let client = host.client || {status: host.online ? "legacy" : "offline"};
   let expected = ["installing", "restarting"].includes(client.status) ? client.target : "";
   let deadline = Date.now() + 240000;
   let reconnectUntil = 0;
 
-  function fail(message) {
+  function fail(message, target = expected) {
     note.textContent = message;
     note.classList.add("update-error");
-    manual.open = true;
+    manual.hidden = !target;
+    toggleManual(false);
     apply.hidden = true;
     check.hidden = !host.online || client.status === "legacy";
     check.disabled = false;
@@ -404,9 +413,14 @@ function hostControls(host) {
     check.hidden = ["offline", "legacy"].includes(status);
     check.disabled = pending;
     apply.hidden = status !== "available";
+    manual.hidden = apply.hidden;
+    toggleManual(false);
     apply.textContent = "Update to " + target;
     note.classList.remove("update-error");
-    if (updateErrors[status]) return fail(updateErrors[status]);
+    if (status === "install" && ["linux", "darwin"].includes(host.inventory?.os)) {
+      return fail("Cannot replace the client. Check that the client account owns minsh and its directory. Neither should allow writes by the group or other users.", target);
+    }
+    if (updateErrors[status]) return fail(updateErrors[status], target);
     note.textContent = ({
       offline: "Reconnect the host and refresh to check for updates.",
       legacy: "Install a client with remote update support once to enable checks here.",
@@ -447,7 +461,8 @@ function hostControls(host) {
     expected = target;
     deadline = Date.now() + 240000;
     reconnectUntil = 0;
-    manual.open = false;
+    toggleManual(false);
+    manual.hidden = true;
     apply.hidden = true;
     check.disabled = true;
     try {
@@ -463,13 +478,18 @@ function hostControls(host) {
         "? The client will keep a backup and briefly disconnect. Wait for jobs to finish first.")) request(client.target);
   };
   show();
-  return group;
+  return bar;
 }
 
 function inventoryPanel(host, maintenance = false) {
-  const panel = element("details", "", "inventory");
+  const panel = maintenance ? element("div", "", "host-resources") : element("details", "", "inventory");
   const inventory = host.inventory;
-  panel.append(element("summary", inventory ? "Resources · " + inventory.os + "/" + inventory.arch : "Resources"));
+  if (!maintenance) {
+    panel.append(element("summary", inventory ? "Resources · " + inventory.os + "/" + inventory.arch : "Resources"));
+    panel.addEventListener("toggle", () => {
+      if (!panel.open) panel.querySelectorAll("details[open]").forEach(child => { child.open = false; });
+    });
+  }
   if (!inventory || inventory.truncated) {
     panel.append(element("small", inventory ? "Inventory exceeds the display limit." :
       host.online ? "Online, but no resource list was reported. Update the MINSH client and refresh." :
@@ -487,9 +507,11 @@ function inventoryPanel(host, maintenance = false) {
     for (const {resource, children} of mounts.values()) {
       panel.append(resourceGroup(resource, children, "mounts-" + host.id, maintenance ? host : null));
     }
-    const note = element("small", "Local permissions");
-    note.append(hint("local permissions", "l lists entries, r reads text, s searches, i opens images and p opens PDFs. Create (c), write (w) and delete (d) are inactive. Tool status reflects the last discovery on this host."));
-    panel.append(note);
+    if (!maintenance) {
+      const note = element("small", "Local permissions");
+      note.append(hint("local permissions", "l lists entries, r reads text, s searches, i opens images and p opens PDFs. Create (c), write (w) and delete (d) are inactive. Tool status reflects the last discovery on this host."));
+      panel.append(note);
+    }
   }
   if (host.services?.length) {
     const usage = element("details", "", "service-usage");
@@ -499,13 +521,15 @@ function inventoryPanel(host, maintenance = false) {
     }
     panel.append(usage);
   }
-  panel.addEventListener("toggle", () => {
-    if (!panel.open) panel.querySelectorAll("details[open]").forEach(child => { child.open = false; });
-  });
   return panel;
 }
 
 const fileActions = {l: "List", r: "Read", s: "Search", i: "Images", p: "PDF"};
+function folderActions(mode = "") {
+  return Object.entries(fileActions).filter(([bit]) => mode.includes(bit))
+    .map(([, title]) => title).join(" · ") || "No permissions";
+}
+
 const actionHelp = {
   l: "Show file and folder names. Listing alone does not grant access to file contents.",
   r: "Read text files. Images and PDF documents have separate permissions.",
@@ -671,8 +695,7 @@ function resourceEditor(parent, host, saved, key, full, forms) {
   for (const item of [...items, ...missing.map(path => ({kind:"mcp", discovery:"auto", path}))]) {
     if (item.kind === "filesystem") {
       const folder = element("div", "", "folder-default");
-      folder.append(element("code", item.path + "/"), element("small",
-        Object.entries(fileActions).filter(([bit]) => item.mode.includes(bit)).map(([, title]) => title).join(" · ") || "No permissions"));
+      folder.append(element("code", item.path + "/"), element("small", folderActions(item.mode)));
       grid.append(folder);
       add(item.path, item.mode, false);
     }
@@ -927,6 +950,42 @@ function grantForm(hosts, key) {
   return form;
 }
 
+function hostList(hosts) {
+  const list = $("host-list");
+  list.replaceChildren();
+  if (!hosts.length) list.append(element("li", "No hosts connected yet."));
+  for (const host of hosts) {
+    const active = host.status === "ACTIVE";
+    const name = host.alias || host.name;
+    const card = element("li", "", "host-card");
+    const header = element("div", "", "host-heading");
+    const title = element("div", "", "host-title");
+    title.append(ownerConsole.icon("hosts"), element("h3", name),
+      active ? ownerConsole.status(host) : element("span", "Revoked", "status"));
+    if (host.inventory?.os) title.append(element("small", host.inventory.os + "/" + host.inventory.arch));
+    const {success = 0, denied = 0, error = 0} = host.usage;
+    const info = element("small", "Last 7 days · " + success + " succeeded, " + denied + " denied, " + error + " failed");
+    info.append(element("span", host.id));
+    header.append(title, info);
+    if (active || host.status === "REVOKED") {
+      const action = active ? "Revoke" : "Delete";
+      const button = element("button", action, "danger");
+      bind(button, async () => {
+        const detail = active
+          ? " All API keys will lose access to this host. After re-enrollment, assign it to each key again."
+          : " This removes the registration and usage history for " + host.id + ". To reconnect, run minsh login --new-device and approve a new code.";
+        if (confirm(action + " “" + name + "”?" + detail)) {
+          await changeAccess(active ? "revoke-host" : "delete-host", host.id);
+        }
+      });
+      header.append(button);
+    }
+    card.append(header);
+    if (active) card.append(hostControls(host), inventoryPanel(host, true));
+    list.append(card);
+  }
+}
+
 function list(id, items, empty, render) {
   const container = $(id);
   container.replaceChildren();
@@ -936,27 +995,20 @@ function list(id, items, empty, render) {
     container.append(li);
   }
   for (const item of items) {
-    const [name, description, action, callback, controls] = render(item);
+    const [name, description, action, callback] = render(item);
     const li = document.createElement("li");
     const title = document.createElement("div");
     const info = document.createElement("small");
     title.textContent = name;
     info.textContent = description;
     title.append(info);
-    if (controls) title.append(controls);
     li.append(title);
     if (action) {
       const button = document.createElement("button");
       button.className = "danger";
       button.textContent = action;
       bind(button, async () => {
-        let detail = "";
-        if (id === "host-list") {
-          detail = action === "Delete"
-            ? " This removes the registration and usage history for " + item.id + ". To reconnect, run minsh login --new-device and approve a new code."
-            : " All API keys will lose access to this host. After re-enrollment, assign it to each key again.";
-        }
-        if (confirm(action + " “" + name + "”?" + detail)) await callback();
+        if (confirm(action + " “" + name + "”?")) await callback();
       });
       li.append(button);
     }
@@ -1015,14 +1067,7 @@ async function load(expanded) {
     return;
   }
   $("endpoint").textContent = state.endpoint;
-  list("host-list", state.hosts, "No hosts connected yet.", host => [
-    host.alias || host.name, (host.status !== "ACTIVE" ? "Revoked" : host.online ? "Online" : "Offline") + " · " + host.id +
-      " · Last 7 days: " + (host.usage.success || 0) + " succeeded, " + (host.usage.denied || 0) +
-      " denied, " + (host.usage.error || 0) + " failed",
-    host.status === "REVOKED" ? "Delete" : host.status === "ACTIVE" && "Revoke",
-    () => changeAccess(host.status === "REVOKED" ? "delete-host" : "revoke-host", host.id),
-    host.status === "ACTIVE" && hostControls(host)
-  ]);
+  hostList(state.hosts);
   list("history", state.history || [], "No changes yet.", item => [
     item.action.replaceAll("-", " "), [new Date(item.created).toLocaleString(), item.target, item.host].filter(Boolean).join(" · ")
   ]);

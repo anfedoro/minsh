@@ -11,6 +11,39 @@ import (
 	"minsh/client/internal/paths"
 )
 
+func TestUpdatePermissionDiagnostics(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "minsh")
+	if err := os.WriteFile(bin, []byte("original"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		dir, file os.FileMode
+		want      string
+	}{
+		{0775, 0755, "install_directory"},
+		{0755, 0757, "install_binary"},
+		{0755, 0755, "restarting"},
+	} {
+		if err := os.Chmod(dir, test.dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(bin, test.file); err != nil {
+			t.Fatal(err)
+		}
+		plan, code := stageFixture(t, dir, false)
+		if plan != nil {
+			plan.Discard()
+		}
+		if code != test.want {
+			t.Fatalf("dir %o file %o: got %q, want %q", test.dir, test.file, code, test.want)
+		}
+	}
+}
+
 func TestVerifiedSwitch(t *testing.T) {
 	// Exec must replace only the disposable test subprocess.
 	if os.Getenv("MINSH_TEST_REEXEC") == "1" {

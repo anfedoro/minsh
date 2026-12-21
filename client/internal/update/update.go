@@ -181,8 +181,11 @@ type Plan struct {
 
 func (s source) stage(ctx context.Context, p paths.Paths, bin, current string, r release) (*Plan, string) {
 	old, err := os.Lstat(bin)
-	if err != nil || !old.Mode().IsRegular() || fssecure.RejectSymlinkPath(bin) != nil || !supported(bin, old) {
+	if err != nil || !old.Mode().IsRegular() || fssecure.RejectSymlinkPath(bin) != nil {
 		return nil, "install"
+	}
+	if reason := installationError(bin, old); reason != "" {
+		return nil, reason
 	}
 	backup := strings.TrimSuffix(bin, filepath.Ext(bin)) + ".previous-" + current + filepath.Ext(bin)
 	if _, err = os.Lstat(backup); !os.IsNotExist(err) {

@@ -101,7 +101,7 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         ])
         data["hosts"] = [dict(id="host", name="demo.host", online=True, scoped=True,
                               status="ACTIVE", usage={}, tool_modes=True, elicitation=True,
-                              inventory=dict(resources=resources))]
+                              inventory=dict(os="linux", arch="amd64", resources=resources))]
         data["keys"] = [dict(id="key", label="Test", hosts=["host"], rules={}, trusted_hosts=[])]
         saved = []
         restored = []
@@ -174,14 +174,73 @@ async def test_custom_starts_from_service_defaults(tmp_path):
         assert saved[-1]["rules"] == {"host": {"home": "lrsip", "test.mcp/bin/unsafe": "auto-unsafe"}}
         await page.goto(ORIGIN + "/admin?section=hosts")
         hosts = page.locator("#host-list")
-        await hosts.locator(".inventory > summary").click()
+        assert await hosts.locator(".mount-heading:visible").count() == 3
+        assert not await hosts.locator(".mount[open]").count()
+        await hosts.locator(".mount-heading").filter(has_text="test.mcp").click()
         await hosts.locator(".mount-heading").filter(has_text="mail.mcp").click()
+        assert await hosts.locator(".mount[open]").count() == 2
+        assert await hosts.get_by_role("button", name="Rediscover").count() == 2
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         lock = hosts.get_by_role("button", name="About host restriction for mail.mcp/bin/send")
         await lock.hover()
         await hosts.get_by_role("tooltip").filter(has_text="allow_tools").wait_for()
         await page.keyboard.press("Escape")
         await lock.focus()
         await hosts.get_by_role("tooltip").filter(has_text="allow_tools").wait_for()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_manual_update_follows_available_release(tmp_path):
+    pw = pytest.importorskip("playwright.async_api")
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _), pw.async_playwright() as playwright:
+        await setup(client, path)
+        data = await state(client)
+        current = dict(version="0.3.5", target="0.3.5", status="current")
+        available = dict(version="0.3.4", target="0.3.5", status="available")
+        data["hosts"] = [
+            dict(id=name, name=name, online=True, status="ACTIVE", usage={}, client=version,
+                 inventory=dict(os="linux", arch="amd64", resources=[]))
+            for name, version in [("archive", current), ("office", dict(version="0.3.4", status="idle"))]
+        ]
+
+        async def route(r):
+            url = httpx.URL(r.request.url)
+            if url.path == "/admin/state":
+                await r.fulfill(json=data)
+            elif url.path == "/admin/check-client":
+                await r.fulfill(json=available)
+            elif url.path == "/admin/update-client":
+                await r.fulfill(json={**available, "status": "install"})
+            else:
+                asset = await client.get(url.path)
+                await r.fulfill(body=asset.content, content_type=asset.headers["content-type"])
+
+        browser = await playwright.chromium.launch(executable_path=os.getenv("MINSH_TEST_CHROMIUM"))
+        page = await browser.new_page(viewport={"width": 390, "height": 850})
+        page.set_default_timeout(5000)
+        await page.route("**/*", route)
+        await page.goto(ORIGIN + "/admin?section=hosts")
+        hosts = page.locator("#host-list")
+        await hosts.get_by_text("Up to date.").wait_for()
+        assert not await hosts.get_by_role("button", name="Manual update").count()
+        office = hosts.locator(".host-card").filter(has_text="office")
+        bar = office.locator(".client-update")
+        await bar.get_by_text("Check for updates").click()
+        manual = bar.get_by_role("button", name="Manual update")
+        await manual.click()
+        await bar.locator(".manual-update code").wait_for()
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.once("dialog", lambda dialog: dialog.accept())
+        await bar.get_by_text("Update to 0.3.5").click()
+        await bar.get_by_text("Cannot replace the client.", exact=False).wait_for()
+        assert await manual.is_visible() and await manual.get_attribute("aria-expanded") == "false"
+        assert not await hosts.locator(".manual-update").count()
+        data["hosts"][1]["client"] = current
+        await page.reload()
+        await office.get_by_text("Up to date.").wait_for()
+        assert not await manual.is_visible()
         await browser.close()
 
 

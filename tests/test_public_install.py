@@ -105,7 +105,10 @@ def test_update_client(tmp_path):
     backup.write_text("other")
     assert update().returncode and backup.read_text() == "other"
     backup.unlink()
+    dest.chmod(0o775)
     result = update()
+    assert b"writable by group or others" in result.stderr
+    assert dest.stat().st_mode & 0o777 == 0o775
     assert result.returncode == 0, result.stderr
     assert client.read_bytes() == new.read_bytes()
     assert b"Already up to date" in update().stdout

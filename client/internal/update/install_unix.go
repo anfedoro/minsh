@@ -8,18 +8,27 @@ import (
 	"syscall"
 )
 
-func supported(bin string, old os.FileInfo) bool {
+func installationError(bin string, old os.FileInfo) string {
 	dir, err := os.Stat(filepath.Dir(bin))
 	if err != nil || filepath.Base(bin) != "minsh" {
-		return false
+		return "install"
 	}
 	for _, info := range []os.FileInfo{old, dir} {
 		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0022 != 0 {
-			return false
+		if !ok {
+			return "install"
+		}
+		if stat.Uid != uint32(os.Geteuid()) {
+			return "install_owner"
 		}
 	}
-	return true
+	if dir.Mode().Perm()&0022 != 0 {
+		return "install_directory"
+	}
+	if old.Mode().Perm()&0022 != 0 {
+		return "install_binary"
+	}
+	return ""
 }
 
 func (p *Plan) replace() error {

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.6
+
+- **Hosts.** Each host has a separate header with connection status and
+  platform. Folders and MCP services are visible immediately. Expand several
+  services together to compare tools and host restrictions.
+- **Client updates.** Manual instructions appear alongside an available
+  update and remain accessible after a failed installation. Current clients
+  no longer show an unrelated disclosure above their services.
+- **Linux and macOS.** The installer warns about shared write access and
+  ownership of an existing installation directory. The client distinguishes
+  ownership problems from shared write permissions on the executable or
+  directory. Existing permission checks and access rules are unchanged.
+
 ## 0.3.5
 
 - **MCP Rediscovery.** Hosts and Custom access now show a lock explaining

@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH **0.3.5**. When upgrading, start with the server.
+This guide covers MINSH **0.3.6**. When upgrading, start with the server.
 Older clients can reconnect while you update each host in **Hosts**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
@@ -55,7 +55,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.5/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.6/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -280,7 +280,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.3.5 server distribution includes a separate offline installer
+The 0.3.6 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -369,10 +369,18 @@ is online. If **Hosts** shows an online 0.3.0 client, use **Check for updates**
 there. After **Updated and reconnected**, run `minsh service status` on
 the Mac to check the running version, PID and tunnel.
 
-Choose **Manual update** for a client that predates remote updates, a
-development build, a Windows detached process, or an installation that the
-client cannot replace. For an older client, install a release with remote
-update support once. If verification fails, check the
+When a newer release is available, **Manual update** appears next to
+**Update to VERSION**. Open it for instructions for that host. If the
+installation fails, the instructions stay in the same row until you check
+again. On Linux and macOS, the client account must own both the executable
+and its containing directory. Neither may be writable by group or others.
+The installer warns about an existing shared directory without changing
+its permissions. Clients from 0.3.6 report ownership and write permissions
+separately. Older clients may only report a general installation error.
+
+For clients without remote update support, development builds and detached
+Windows processes, follow **Manual installation** below.
+If verification fails, check the
 [signed client release](maintainers.md#signed-distributions) independently
 before proceeding. Set `MINSH_DISABLE_REMOTE_UPDATE=1` in the client process
 environment and restart it to disable remote checks and updates.
@@ -501,8 +509,9 @@ discovery = "auto"
    `minsh doctor --providers`. Look for **discovered tool(s)**.
    **Allowed tool(s)** indicates a manual list.
    Changing the live config interrupts active jobs.
-2. Open **Hosts → Resources** to check discovery. The connected client starts
-   the configured process and requests its tool list without calling any tool.
+2. In **Hosts**, find the service under its host. The connected client
+   starts the configured process and requests its tool list without calling
+   any tool.
    It sends names and up to 160 characters of each provider description to
    the console. Look for **Auto discovery** beside the count after refresh.
    A plain count with **Local Allow · Not checked** describes configured
@@ -799,12 +808,16 @@ between icons and labels on desktop and opens the menu on mobile.
 
 ### Inspect a host
 
-Open **Hosts → Resources** on a connected host. Expand a service to see its
-tools. The [quick start](quick-start.md) uses two clients with one
-read-only folder each. The screenshot also shows a sample invoice MCP on archive.host.
-The letters beside a folder show local permissions.
+Open **Hosts**. Each connected host lists its shared folders and MCP
+services below the client version. Folder cards show local permissions.
+Expand a service to see its tools. You can keep multiple services open to
+compare them. On older consoles, expand **Resources** first.
 
-![Resources on archive.host and office.host in MINSH 0.3.5](hosts.png)
+The [quick start](quick-start.md) uses two clients with one read-only
+folder each. This example adds invoice and mail services to archive.host.
+Only office.host has a newer client available.
+
+![Host cards showing two MCP services, shared folders and an available update](hosts.png)
 
 Opening the host inventory does not browse files or start providers.
 **Last seen** reflects the latest catalog.
@@ -816,7 +829,7 @@ the last 50 events without raw keys or command arguments.
 
 ### Refresh one MCP service
 
-With server and client 0.3.4 or later, open **Hosts → Resources**, expand the
+With server and client 0.3.4 or later, open **Hosts**, expand the
 affected MCP service and choose **Rediscover**. MINSH lets active calls finish
 and pauses new calls to that service across all keys. The client requests
 `tools/list` over the existing session, opening one only if necessary. It
@@ -828,7 +841,7 @@ after ten seconds, the refresh stops. Retry once that call finishes.
 Rediscovery keeps saved rules and trust settings. A new tool can inherit
 trusted host defaults. A changed provider identity requires review.
 
-After a successful refresh, **Hosts → Resources** shows the tools reported
+After a successful refresh, the service card shows the tools reported
 by the service, including tools the host blocks. Hover over the lock, focus
 it with the keyboard or tap it to see the reason. The same lock appears in
 **API & Permissions → Custom access**.
@@ -1144,10 +1157,10 @@ by the server.
 
 ## Upgrade from earlier MINSH builds
 
-When upgrading from 0.3.2, 0.3.3 or 0.3.4, keep the server database and each client profile.
+When upgrading from 0.3.2 through 0.3.5, keep the server database and each client profile.
 Update the server first. Existing keys retain their assignments and no MCP
 service becomes trusted automatically. In **Hosts**, choose **Check for updates**
-and **Update to 0.3.5** for one host at a time. Wait for **Updated and
+and **Update to 0.3.6** for one host at a time. Wait for **Updated and
 reconnected** and confirm the client version. On each host, the optional
 `minsh doctor --providers` check verifies its local catalog. Review the
 [service defaults](#discover-tools-in-the-console) before enabling trust.

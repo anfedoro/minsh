@@ -11,6 +11,7 @@ RELEASE = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 ERRORS = {
     "busy", "disabled", "network", "channel", "signature", "changed",
     "platform", "backup", "download", "checksum", "config", "install",
+    "install_directory", "install_binary", "install_owner",
 }
 
 
