@@ -15,6 +15,9 @@ import (
 
 func TestSystemdUserSession(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", dir)
 	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -44,9 +47,6 @@ func TestSystemdUserSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
 	cmd, err := userCommand(t.Context(), dir, "show")
 	if err != nil || !slices.Contains(cmd.Env, "XDG_RUNTIME_DIR="+dir) || os.Getenv("XDG_RUNTIME_DIR") != "" {
 		t.Fatal("expected command-local runtime", err)
