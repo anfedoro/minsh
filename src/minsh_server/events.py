@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .auth.owner import one, rows
+from .diagnostics import Diagnostics
 
 LOG = logging.getLogger(__name__)
 MAX_ROWS = 5000
@@ -27,6 +28,7 @@ class Journal:
 
     def __init__(self, owners):
         self.owners = owners
+        self.diagnostics = Diagnostics()
         self.pending = asyncio.Queue(1024)
         self.listeners = {}
         self.failed = Counter()
@@ -80,6 +82,7 @@ class Journal:
         try:
             yield
         finally:
+            self.diagnostics.close()
             self.closing = True
             self.wake.set()
             await writer
@@ -189,6 +192,20 @@ def mount_events(app, journal, headers):
                 raise HTTPException(400, "Invalid offset.")
             page = await journal.history(db, principal, day, category, outcome, offset)
             return JSONResponse(page, headers=headers)
+
+    @app.get("/admin/events/history", include_in_schema=False)
+    async def history(request: Request, key: str, host: str):
+        # Freeze the bounded metadata window once. Changing the live stream or
+        # inserting new rows must not move the reader through an incident.
+        async with owners.transaction(write=False) as db:
+            principal = await session(request, db)
+            if not principal:
+                raise HTTPException(401, "Sign in again.")
+            records = await rows(db, """SELECT event FROM minsh_events
+                WHERE principal=? AND kind='call' AND created >= date('now','-6 days')
+                AND json_extract(event,'$.key')=? AND json_extract(event,'$.host')=?
+                ORDER BY created DESC,rowid DESC LIMIT ?""", (principal, key, host, MAX_ROWS))
+            return JSONResponse({"events": [json.loads(r[0]) for r in reversed(records)]}, headers=headers)
 
     @app.get("/admin/stream", include_in_schema=False)
     async def stream(request: Request):

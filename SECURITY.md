@@ -10,6 +10,12 @@ as able to read the shared files and call all allowed tools on those hosts.
   serve HTTPS, proxy WebSocket upgrades and keep the origin port private.
   The gateway sees command arguments and results. A reverse proxy that
   terminates TLS can also see them.
+- Logging defaults to metadata only. **Errors only** and **Debug** let the
+  owner inspect unredacted commands and results for a selected key and host.
+  Use a dedicated test key and non-sensitive data. These details can include
+  secrets or file contents. Recording stops after 15 minutes. **Clear details**
+  stops it immediately and removes the current grant’s details from server memory.
+  See [logging limits](docs/guide.md#inspect-a-request).
 - Use a passkey for the owner console. Store a backup passkey and the
   offline recovery phrase separately from the server and shared folders.
   Approve a host only after comparing its name and code with the client.

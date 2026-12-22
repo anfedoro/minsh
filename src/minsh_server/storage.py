@@ -100,10 +100,15 @@ class ApiKeyStore:
                     label TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     revoked_at TEXT,
-                    last_used_at TEXT
+                    last_used_at TEXT,
+                    agent_name TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
+
+            key_columns = await (await connection.execute("PRAGMA table_info(minsh_auth_keys)")).fetchall()
+            if not any(row["name"] == "agent_name" for row in key_columns):
+                await connection.execute("ALTER TABLE minsh_auth_keys ADD COLUMN agent_name TEXT NOT NULL DEFAULT ''")
 
             await connection.execute("""
                 CREATE TABLE IF NOT EXISTS minsh_host_grants (
@@ -246,24 +251,25 @@ class ApiKeyStore:
                 (connector_id, outcome),
             )
 
-    async def create(self, principal_id: str, label: str) -> tuple[ApiKeyMetadata, str]:
+    async def create(self, principal_id: str, label: str, agent_name: str = "") -> tuple[ApiKeyMetadata, str]:
         async with await self._connect() as connection:
-            return await self.create_in(connection, principal_id, label)
+            return await self.create_in(connection, principal_id, label, agent_name)
 
     @staticmethod
     async def create_in(
-        connection, principal_id: str, label: str
+        connection, principal_id: str, label: str, agent_name: str = ""
     ) -> tuple[ApiKeyMetadata, str]:
         key_id = secrets.token_hex(8)
         secret = secrets.token_urlsafe(32)
         raw = f"minshk_{key_id}_{secret}"
         now = _now()
         await connection.execute(
-            "INSERT INTO minsh_auth_keys (key_id, principal_id, secret_digest, label, created_at) VALUES (?, ?, ?, ?, ?)",
-            (key_id, principal_id, _digest(secret), label, now.isoformat()),
+            """INSERT INTO minsh_auth_keys (key_id, principal_id, secret_digest, label, created_at, agent_name)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (key_id, principal_id, _digest(secret), label, now.isoformat(), agent_name),
         )
         return ApiKeyMetadata(
-            key_id=key_id, display_prefix=raw[:14], label=label, created_at=now
+            key_id=key_id, display_prefix=raw[:14], label=label, agent_name=agent_name, created_at=now
         ), raw
 
     async def list_for_principal(self, principal_id: str) -> list[ApiKeyMetadata]:
@@ -279,6 +285,7 @@ class ApiKeyStore:
                 key_id=r["key_id"],
                 display_prefix=f"minshk_{r['key_id']}",
                 label=r["label"],
+                agent_name=r["agent_name"],
                 created_at=datetime.fromisoformat(r["created_at"]),
                 revoked_at=datetime.fromisoformat(r["revoked_at"])
                 if r["revoked_at"]

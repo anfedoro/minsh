@@ -88,22 +88,25 @@
         </div>
       </section>
       <section id="map" class="panel" hidden>
-        <div class="split">
-          <label for="map-key">API key</label>
-          <select id="map-key"></select>
-          <button id="edit-access" class="quiet">Edit access</button>
+        <div id="recorded-route" hidden></div>
+        <div id="live-map">
+          <div class="split">
+            <label for="map-key">API key</label>
+            <select id="map-key"></select>
+            <button id="edit-access" class="quiet">Edit access</button>
+          </div>
+          <div class="split live-bar">
+            <span id="stream-state" role="status">Tracing off</span>
+            <label><input id="tracing" type="checkbox" autocomplete="off"> Tracing</label>
+          </div>
+          <div id="routes"></div>
+          <div id="logging"></div>
+          <details id="request-log">
+            <summary>Request log <span id="log-count"></span></summary>
+            <div id="terminal" tabindex="0" aria-label="Recent requests for this key"></div>
+          </details>
+          <div id="route-detail"></div>
         </div>
-        <div class="split live-bar">
-          <span id="stream-state" role="status">Connecting…</span>
-          <label><input id="motion" type="checkbox" checked> Animate routes</label>
-          <button class="quiet" id="pause">Pause</button>
-        </div>
-        <div id="routes"></div>
-        <details id="request-log">
-          <summary>Request log <span id="log-count"></span></summary>
-          <div id="terminal" tabindex="0" aria-label="Recent requests for this key"></div>
-        </details>
-        <div id="route-detail"></div>
       </section>
       <section id="events" hidden>
         <div class="panel">
@@ -165,9 +168,10 @@
         <h2 id="keys-label">Active keys</h2>
         <ul id="key-list"></ul>
         <h2>Create an API key</h2>
-        <p>Use a separate key for each integration. Choose access for each host or leave all hosts unchecked to grant access later.</p>
+        <p>Use a separate key for each agent to track its calls and manage its access independently.</p>
         <form id="create">
-          <input aria-label="Key name" name="label" maxlength="80" placeholder="Integration name" required>
+          <label>Key name<input name="label" maxlength="80" placeholder="Integration name" required></label>
+          <label>Agent name (optional)<input name="agent_name" maxlength="80" placeholder="AI Agent"></label>
           <fieldset class="grants" id="new-grants"></fieldset>
           <button id="create-key">Create key without host access</button>
         </form>

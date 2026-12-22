@@ -293,6 +293,9 @@ in view. Upgrading alone grants no additional access.
 ## Connect a chat
 
 In **API & Permissions**, select the hosts for this chat and create a key.
+Optionally enter an **Agent name** to identify it on the access map.
+Use a separate key per agent so you can trace calls, change permissions
+and revoke access independently. Agents sharing a key appear as one.
 Use [Custom access](docs/guide.md#choose-what-a-key-can-use)
 to grant only the needed folders and tools.
 Copy it now. MINSH shows it once.
@@ -308,8 +311,11 @@ and paste the key into the **Bearer token** field.
 
 </details>
 
-Open **Access map**, select that key and expand **Request log** before
-asking a question. To disconnect just this chat from a host, uncheck the
+Open **Access map**, select that key and turn on **Tracing** to follow
+requests while you ask a question. To inspect an earlier call, use
+**Events → Show on map**. [Temporary logging](docs/guide.md#inspect-a-request)
+can capture commands and responses for one key and host.
+To disconnect just this chat from a host, uncheck the
 host on its key and save. **Hosts → Revoke** disconnects it for everyone.
 
 ## Try it

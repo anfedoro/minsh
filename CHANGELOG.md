@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.7
+
+- **Events → Show on map** opens the selected call with its recorded route,
+  outcome, approval and timing. Browse earlier and later calls for the same
+  key and host. Returning to Events restores your filters and page.
+- **Access map** starts with Tracing off. Turn it on to follow live requests
+  and animate their paths. Tracing is independent of request logging.
+- **Request details.** Standard keeps metadata only. For one API key and
+  host, enable Errors only or Debug for 15 minutes. Commands and responses
+  may contain sensitive data. Details expire from server memory within an
+  hour and can be cleared immediately.
+- **Agent names.** Optionally name an agent when creating a key or edit its
+  name under Active keys without changing permissions. Both live and
+  recorded maps use the current name.
+- **Upgrade.** Back up the database before starting the server. Existing
+  keys get an empty agent name. Clients on 0.3.6 can use these features
+  without an update.
+
 ## 0.3.6
 
 - **Hosts.** Each host has a separate header with connection status and

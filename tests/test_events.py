@@ -212,3 +212,153 @@ def test_protocol_error_envelopes():
     assert rpc_error(b'event: message\r\ndata: {"id":9,"error":{"code":-32602}}\r\n\r\n')
     assert not rpc_error(b'{"id":9,"result":{"isError":true,"structuredContent":{"error":"x"}}}')
     assert not rpc_error(b'not JSON')
+
+
+@pytest.mark.asyncio
+async def test_scoped_recording_from_console_to_http_call(tmp_path):
+    from tests.enrollment_support import create_new_enrollment
+    from tests.owner_support import approve
+
+    path = str(tmp_path / "capture.db")
+    devices = DeviceStore(path)
+    async with console(path) as (client, store):
+        pair = {"id": "unknown", "host": "unknown"}
+        for action in ("logging", "request-detail"):
+            assert (await post(client, action, **pair)).status_code == 401
+        assert (await client.get("/admin/events/history?key=a&host=b")).status_code == 401
+        await setup(client, path)
+        assert (await post(client, "logging", **pair, mode="debug")).status_code == 404
+        hosts = []
+        for name in ("alpha", "beta"):
+            invite, _ = await create_new_enrollment(devices)
+            await approve(client, invite.user_code)
+            host, _ = await devices.issue_access_token(invite.device_code)
+            await ApiKeyStore(path).assign_alias(host.connector_id, name)
+            hosts.append(host.connector_id)
+        keys = {}
+        for label in ("one", "two"):
+            keys[label] = (await post(client, "create-key", label=label, hosts=hosts)).json()["key"]
+        ids = {key["label"]: key["id"] for key in (await state(client))["keys"]}
+        pair = {"id": ids["one"], "host": hosts[0]}
+        assert (await post(client, "logging", **pair)).json()["mode"] == "standard"
+        assert (await post(client, "logging", **pair, mode="other")).status_code == 400
+        assert (await client.post("/admin/logging", json={**pair, "mode":"debug"})).status_code == 403
+        version = "2026-07-28"
+
+        async def invoke(label, name):
+            cmd = f"cat /{name}.host/PRIVATE --json"
+            response = await client.post("/mcp", headers={
+                "Authorization": "Bearer " + keys[label], "Mcp-Method": "tools/call",
+                "Mcp-Name": "minsh", "MCP-Protocol-Version": version,
+                "Accept": "application/json, text/event-stream"
+            }, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "_meta": {"io.modelcontextprotocol/protocolVersion": version,
+                          "io.modelcontextprotocol/clientInfo": {"name": "admin", "version":"1"},
+                          "io.modelcontextprotocol/clientCapabilities": {}},
+                "name": "minsh", "arguments": {"command": cmd}}})
+            result = response.json()["result"]
+            assert result["content"][0]["text"] == "Host offline"
+
+        await invoke("one", "alpha")
+        assert (await post(client, "logging", **pair, mode="errors")).json()["mode"] == "errors"
+        await invoke("two", "alpha")
+        await invoke("one", "beta")
+        await invoke("one", "alpha")
+        assert (await post(client, "logging", **pair, mode="standard")).json()["count"] == 1
+        await invoke("one", "alpha")
+        for _ in range(60):
+            page = (await client.get("/admin/events?category=call")).json()
+            if len(page["events"]) == 5:
+                break
+            await asyncio.sleep(.02)
+        assert "PRIVATE" not in json.dumps(page)
+        assert sum("capture" in r for r in page["events"]) == 1
+        history = (await client.get("/admin/events/history", params={"key":pair["id"], "host":pair["host"]})).json()
+        assert len(history["events"]) == 3 and "PRIVATE" not in json.dumps(history)
+        row = history["events"][1]
+        assert row["capture"] == "errors"
+        detail = await post(client, "request-detail", **pair, request=row["id"])
+        assert detail.headers["cache-control"] == "no-store"
+        data = detail.json()["detail"]
+        assert data["command"] == "cat /alpha.host/PRIVATE --json"
+        assert json.loads(data["response"])["content"][0]["text"] == "Host offline"
+        for other in (dict(pair, id=ids["two"]), dict(pair, host=hosts[1])):
+            assert (await post(client, "request-detail", **other, request=row["id"])).json()["detail"] is None
+        assert (await post(client, "logging", **pair, mode="clear")).json()["count"] == 0
+        assert (await post(client, "request-detail", **pair, request=row["id"])).json()["detail"] is None
+        await post(client, "logging", **pair, mode="debug")
+        await invoke("one", "alpha")
+        assert (await post(client, "logging", **pair)).json()["count"] == 1
+        assert (await post(client, "grant-hosts", id=ids["one"], hosts=[])).status_code == 200
+        assert (await post(client, "logging", **pair)).status_code == 404
+        assert (await post(client, "grant-hosts", id=ids["one"], hosts=hosts)).status_code == 200
+        assert (await post(client, "logging", **pair)).json() == {"mode":"standard", "remaining":0, "count":0}
+        assert "PRIVATE" not in json.dumps(await state(client))
+        async with store.transaction(write=False) as db:
+            assert not await one(db, "SELECT 1 FROM minsh_events WHERE event LIKE '%PRIVATE%'")
+
+
+@pytest.mark.asyncio
+async def test_debug_projection_and_expiry(monkeypatch):
+    from time import monotonic
+    from minsh_server import diagnostics
+
+    principal = SimpleNamespace(id="owner", key_id="one")
+    monkeypatch.setattr(router, "current_principal", lambda: principal)
+    gateway = router.Router(TestGrants(), Settings(), {})
+    journal = gateway.journal = Journal(None)
+    scope = diagnostics.Scope("owner", "one", "device", "grant")
+    capture = journal.diagnostics
+    socket = Socket()
+    gateway.active = {"link": SimpleNamespace(websocket=socket)}
+    device = SimpleNamespace(id="link", connector_id="device", credential_generation=1)
+    serve = asyncio.create_task(gateway.serve(socket, device, SimpleNamespace(name="dev")))
+    try:
+        assert (await socket.receive())["type"] == "ready"
+
+        assert journal.pending.get_nowait()["kind"] == "connection"
+
+        async def call(command, error=False):
+            task = asyncio.create_task(gateway.invoke(command, public=True))
+            frame = await socket.receive()
+            socket.incoming.put_nowait({"type": "result", "id": frame["id"],
+                "result": {"isError": error, "content": [{"type":"text", "text":"PRIVATE"}],
+                           "structuredContent": {"value":"PRIVATE"}}})
+            result = await task
+            event = journal.pending.get_nowait()
+            assert "PRIVATE" not in json.dumps(event)
+            return result, capture.read(scope, event["id"])
+
+        capture.configure(scope, "errors")
+        assert (await call("ls /dev.host"))[1] is None
+        assert (await call("ls /dev.host", True))[1]
+        capture.configure(scope, "debug")
+        for command in ["ls /dev.host", "ls /dev.host --json"]:
+            result, detail = await call(command)
+            assert detail["command"] == command
+            assert json.loads(detail["response"]) == result.model_dump(mode="json", by_alias=True, exclude_none=True)
+        _, item = await call("cat /dev.host/PRIVATE; echo OTHER")
+        assert "OTHER" not in str(item)
+        assert "sequence" in journal.pending.get_nowait()
+        monkeypatch.setattr(diagnostics, "FIELD_BYTES", 12)
+        monkeypatch.setattr(diagnostics, "MAX_DETAILS", 1)
+        _, item = await call("cat /dev.host/PRIVATE")
+        assert item["truncated"] and len(capture.details) == 1
+        before = monotonic()
+        capture.configure(scope, "clear")
+        capture.configure(scope, "debug")
+        capture.record(scope, before, {"id":"early", "outcome":"error"}, "private", router.fail())
+        assert not capture.details
+        monkeypatch.setattr(diagnostics, "CAPTURE_SECONDS", .05)
+        monkeypatch.setattr(diagnostics, "RETENTION_SECONDS", .12)
+        capture.configure(scope, "debug")
+        capture.record(scope, monotonic(), {"id":"a", "outcome":"denied"}, "x", router.fail())
+        assert capture.read(scope, "a")
+        await asyncio.sleep(.075)
+        assert capture.status(scope)["mode"] == "standard"
+        await asyncio.sleep(.10)
+        assert not capture.details and not capture.modes and not capture.size
+    finally:
+        socket.incoming.put_nowait(None)
+        await serve
+        capture.close()

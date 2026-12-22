@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH **0.3.6**. When upgrading, start with the server.
+This guide covers MINSH **0.3.7**. When upgrading, start with the server.
 Older clients can reconnect while you update each host in **Hosts**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
@@ -55,7 +55,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.6/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.7/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -280,7 +280,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.3.6 server distribution includes a separate offline installer
+The 0.3.7 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -791,20 +791,65 @@ between icons and labels on desktop and opens the menu on mobile.
   Hourly totals expire after seven UTC dates and daily totals after 30.
   A client error without an explicit decision remains an error. Expand a
   call to see its duration, Ask outcome if available and current permissions.
-- **Access map** shows the hosts assigned to a selected key. Select a host
-  to inspect its local catalog and the key's rules. A listed resource can
-  still be restricted. **Edit access** opens the key's permission editor.
-  Lines show assignments. Moving dots show the observed stages of live
-  requests. Timing is illustrative. A service name appears only when the
-  host reports a catalog match. Expand **Request log** to follow up to 60
-  requests for the selected key, including protocol exchanges handled
-  entirely by the server. Each pair shares a request ID. The log
-  shows action types and results without command arguments, file paths or
-  response content. A background request only reports its submission.
-  Pause stops viewing the stream. Resume joins live traffic and flags the gap.
-- Overview and the map refresh their snapshots every 30 seconds while
-  visible. The map receives live activity through a separate owner-only
-  event stream. Use **Refresh** to reload Events or check a snapshot immediately.
+  Choose **Show on map** to inspect that call in context.
+- **Access map** shows the hosts assigned to a selected key. The first node
+  shows the current [agent name](#choose-what-a-key-can-use) or **AI Agent**,
+  with the key name underneath. Recorded calls use the current name too.
+  Select a host to inspect its local catalog and the key's rules. A listed
+  resource can still be restricted. **Edit access** opens the key's permission editor.
+- **Tracing** starts off. Turn it on to follow the selected key across hosts.
+  This opens **Request log** and animates the observed legs of each call
+  unless your device requests reduced motion. Timing is illustrative. The
+  live log keeps up to 60 entries, including protocol exchanges handled
+  on the server. Turn Tracing off to stop the stream and freeze the list.
+  Returning to the map after leaving it starts with Tracing off.
+- Overview and the live map refresh their snapshots every 30 seconds while
+  visible. Use **Refresh** to reload Events or check a snapshot immediately.
+
+### Inspect a request
+
+In **Events**, expand a call and choose **Show on map**. The map opens a
+static view with the selected call highlighted in **Request log**. Scroll
+up or down for calls from the same API key to the same host, including
+successes around an error. Select a row to update the diagram and details.
+**Back to events** restores the filters and reopens the original entry if
+it is still on that page. **Tracing** switches to live activity.
+
+The arrows show whether MINSH sent the call to the host and received a
+reply. A missing reply leaves the outcome uncertain. Service and tool
+names appear when recorded. A background call covers submission only.
+Inspecting a record never runs the command again.
+
+To diagnose future calls, select the API key and host on **Access map**
+and choose **Logging** below the diagram. This works even with Tracing
+off and the browser closed.
+
+| Mode | Details available to the owner |
+| --- | --- |
+| Standard (default) | Event metadata only |
+| Errors only | Command and response for errors. Access denials are a separate outcome. |
+| Debug | Command and response for successful, denied and failed calls |
+
+Enhanced logging covers calls associated with the selected grant. Server
+commands such as `ls /`, unknown hosts and protocol exchanges have no
+such grant. For a sequence, each command has its own entry and result.
+**Response JSON** shows the MINSH tool result, excluding the surrounding
+transport and chat conversation. Check the truncation notice for large
+results. A host may return only a generic error.
+
+**Commands and responses may contain secrets or file contents.** Both
+enhanced modes require confirmation and return to Standard after 15
+minutes. Calls must start and finish during that recording window.
+Standard stops recording and keeps earlier details until they expire.
+**Clear details** stops recording and deletes the current grant's details.
+Changing access replaces the grant and disconnects it from prior recordings.
+
+Details stay in server memory for up to one hour, with a 64 KiB preview
+per field. The server keeps up to 256 entries or 8 MiB across all grants,
+evicting the oldest first. Restarting clears details and resets all modes.
+The normal event database and live stream contain metadata only. Only
+opening a specific call fetches its details. Older metadata cannot be
+used to reconstruct commands or responses.
 
 ### Inspect a host
 
@@ -877,8 +922,19 @@ review the service and its permissions before restoring defaults.
 
 ### Choose what a key can use
 
-Create a named key for each integration in **API & Permissions**. To edit an existing
-key, expand it under **Active keys**. Check a host and choose its access.
+In **API & Permissions**, give the key a name and optionally fill in
+**Agent name** (up to 80 characters). For example, the access map can show
+**Invoice reviewer** above **API key · Finance read-only**. To rename an agent,
+expand its key under **Active keys**, edit the field and choose **Save name**.
+Clear the field and save to restore **AI Agent**. The key and its permissions
+stay the same.
+
+The name is a display label you choose. MINSH identifies calls by key.
+Several agents can share a key, but their calls appear together and they
+share the same access and logging settings. Give each agent a separate key
+to investigate its requests, tune permissions or revoke access independently.
+
+To grant access, check a host and choose its access mode.
 
 - **Default service settings** follows local folder permissions, manually
   listed tools and trusted services, including future additions. Folder
@@ -1157,10 +1213,10 @@ by the server.
 
 ## Upgrade from earlier MINSH builds
 
-When upgrading from 0.3.2 through 0.3.5, keep the server database and each client profile.
+When upgrading from 0.3.2 through 0.3.6, keep the server database and each client profile.
 Update the server first. Existing keys retain their assignments and no MCP
 service becomes trusted automatically. In **Hosts**, choose **Check for updates**
-and **Update to 0.3.6** for one host at a time. Wait for **Updated and
+and **Update to 0.3.7** for one host at a time. Wait for **Updated and
 reconnected** and confirm the client version. On each host, the optional
 `minsh doctor --providers` check verifies its local catalog. Review the
 [service defaults](#discover-tools-in-the-console) before enabling trust.

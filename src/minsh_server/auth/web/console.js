@@ -16,6 +16,7 @@ const ownerConsole = (() => {
   const phone = matchMedia("(max-width: 720px)");
   const narrow = matchMedia("(max-width: 1000px)");
   const icons = {
+    agent: "M12 3v4m-7 0h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2M8 12v2m8-2v2M1 12v3m22-3v3",
     protocol: "M3 7h17l-4-4m5 14H4l4 4M20 7l-4 4M4 17l4-4",
     events: "M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12",
     auth: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
@@ -192,6 +193,7 @@ const ownerConsole = (() => {
   }
 
   function routeDetail(host, key) {
+    activity.logging($("logging"), {key:key.id, host:host.id});
     const custom = Object.hasOwn(key.rules, host.id);
     const panel = $("route-detail");
     panel.replaceChildren();
@@ -235,6 +237,7 @@ const ownerConsole = (() => {
     observer?.disconnect();
     area.replaceChildren();
     $("route-detail").replaceChildren();
+    $("logging").replaceChildren();
     select.disabled = !key;
     $("edit-access").textContent = key ? "Edit access" : "Create a key";
     const hosts = key ? activeHosts().filter(h => key.hosts.includes(h.id)) : [];
@@ -245,7 +248,7 @@ const ownerConsole = (() => {
     }
     const source = element("div", "", "node");
     source.id = "route-key";
-    source.append(icon("keys"), element("strong", key.label), element("small", "API key"));
+    source.append(icon("agent"), element("strong", key.agent_name || "AI Agent"), element("small", "API key · " + key.label));
     const server = element("div", "", "node server");
     server.id = "route-server";
     server.append(icon("tool"), element("strong", "MINSH"), element("code", "/mcp"));
@@ -309,15 +312,16 @@ const ownerConsole = (() => {
     }
   }
 
-  function selected(name) {
+  function selected(name, request) {
     active = name;
     clearInterval(timer);
     revision++;
     observer?.disconnect();
     if (phone.matches) layout(false);
-    const monitor = ["overview","map"].includes(name);
+    const monitor = ["overview","map"].includes(name) && !request;
     $("monitor-controls").hidden = !monitor && name !== "events";
-    activity.select(name, state);
+    activity.select(name, state, request);
+    if (request) return;
     if (name === "overview") overview();
     if (name === "map") routes();
     if (monitor) timer = setInterval(() => {

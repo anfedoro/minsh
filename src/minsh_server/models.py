@@ -52,6 +52,7 @@ class ApiKeyMetadata(BaseModel):
     key_id: str
     display_prefix: str
     label: str
+    agent_name: str = ""
     created_at: datetime
     revoked_at: datetime | None = None
     last_used_at: datetime | None = None

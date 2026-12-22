@@ -1,6 +1,7 @@
 """Owner setup, recovery and access revocation with isolated SQLite databases."""
 
 import asyncio
+import json
 import os
 import sqlite3
 from contextlib import asynccontextmanager
@@ -241,6 +242,151 @@ async def test_manual_update_follows_available_release(tmp_path):
         await page.reload()
         await office.get_by_text("Up to date.").wait_for()
         assert not await manual.is_visible()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_event_map_uses_recorded_route(tmp_path):
+    pw = pytest.importorskip("playwright.async_api")
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _), pw.async_playwright() as playwright:
+        await setup(client, path)
+        data = await state(client)
+        data["hosts"] = [
+            dict(id=name, name=name + ".host", online=True, status="ACTIVE", usage={},
+                 inventory=dict(os="linux", arch="amd64", resources=[]))
+            for name in ("office", "archive")
+        ]
+        data["keys"] = [
+            dict(id=key, label=key, hosts=["office", "archive"], trusted_hosts=[], rules={})
+            for key in ("Default", "Invoice review")
+        ]
+        row = dict(kind="call", time=data["today"] + "T13:31:00.123+00:00", key="Invoice review",
+                   host="archive", action="tool", sent=True, returned=True, reason="host_error",
+                   duration=20, outcome="error", id="5ac237cd2afb35cb0d91cf78cfe8690e")
+        stream, reads, changes = [], [], []
+        details = False
+
+        async def route(r):
+            url = httpx.URL(r.request.url)
+            if url.path == "/admin/state":
+                await r.fulfill(json=data)
+            elif url.path == "/admin/events":
+                await r.fulfill(json={"events": [row], "more": True})
+            elif url.path == "/admin/events/history":
+                assert url.params["key"] == row["key"] and url.params["host"] == row["host"]
+                def sibling(index):
+                    return dict(row, capture=None, approval=None, id=str(index), action="ls", outcome="success", reason="success",
+                                time=data["today"] + f"T13:31:{index:02}.000+00:00", service="", tool="")
+                await r.fulfill(json={"events": [sibling(i) for i in range(25)] + [row, sibling(26)]})
+            elif url.path == "/admin/request-detail":
+                reads.append(r.request.post_data_json)
+                await r.fulfill(json={"detail": dict(command="/archive.host/mail.mcp/bin/search --query invoice",
+                    response='{"isError":true,"content":[{"type":"text","text":"Unknown mailbox <private>"}]}',
+                    remaining=2500) if details else None})
+            elif url.path == "/admin/logging":
+                args = r.request.post_data_json
+                if "mode" in args:
+                    changes.append(args)
+                await r.fulfill(json={"mode":args.get("mode","standard"), "remaining":900, "count":int(details)})
+            elif url.path == "/admin/stream":
+                stream.append(url)
+                frames = [dict(row, stage=stage) for stage in ("received", "sent", "finished")]
+                await r.fulfill(body="data: " + json.dumps(frames) + "\n\n", content_type="text/event-stream")
+            else:
+                asset = await client.get(url.path)
+                await r.fulfill(body=asset.content, content_type=asset.headers["content-type"])
+
+        browser = await playwright.chromium.launch(executable_path=os.getenv("MINSH_TEST_CHROMIUM"))
+        page = await browser.new_page(viewport={"width": 1366, "height": 800})
+        page.set_default_timeout(5000)
+        await page.route("**/*", route)
+        await page.goto(ORIGIN + "/admin?section=events")
+        await page.locator("#event-result").select_option("error")
+        await page.locator("#older").click()
+        await page.locator("#range").get_by_text("51").wait_for()
+        await page.locator(".record summary").click()
+        show = page.get_by_role("button", name="Show on map")
+        await show.click()
+        panel = page.locator("#recorded-route")
+        assert await panel.is_visible() and not await page.locator("#live-map").is_visible()
+        assert await panel.locator("code").first.text_content() == "#" + row["id"]
+        assert await panel.locator(".node strong").all_text_contents() == [
+            "AI Agent", "MINSH", "archive.host"
+        ]
+        assert "Host replied" in await panel.locator(".endpoint-result.error").inner_text()
+        assert "Host reported an error · 20 ms" in await panel.inner_text()
+        assert "not recorded" in await panel.inner_text()
+        back = panel.get_by_role("button", name="Back to events")
+        await back.click()
+        await show.wait_for()
+        assert await page.locator("#event-result").input_value() == "error"
+        assert "51" in await page.locator("#range").inner_text()
+
+        await page.set_viewport_size({"width": 360, "height": 760})
+        for sent, reason, caption in [(False, "offline", "Not contacted"), (True, "timeout", "No reply recorded")]:
+            row.update(sent=sent, returned=False, reason=reason)
+            await page.locator("#sync").click()
+            await page.locator(".record:not([open]) summary").click()
+            await show.click()
+            assert caption in await panel.inner_text()
+            assert bool(await panel.locator(".request-link.unsent").count()) == (not sent)
+            assert not await panel.locator(".request-link.reply").count()
+            assert bool(await panel.locator(".request-link.unconfirmed").count()) == sent
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await back.click()
+            await show.wait_for()
+        assert not reads
+        details = True
+        data["keys"][1]["agent_name"] = "Invoice reviewer"
+        row.update(capture="errors", time=data["today"] + "T13:31:25.123+00:00")
+        row.update(returned=True, reason="host_error", service="mail.mcp", tool="search", approval="accepted")
+        await page.locator("#sync").click()
+        await page.locator(".record:not([open]) summary").click()
+        await show.click()
+        assert "mail.mcp / search" in await panel.inner_text()
+        assert "Ask accepted" in await panel.inner_text()
+        await panel.locator(".payload > div > pre").last.wait_for()
+        assert "Unknown mailbox" in await panel.locator(".payload").inner_text()
+        assert reads == [{"id":row["key"], "host":"archive", "request":row["id"]}]
+        assert await panel.locator(".node strong").first.inner_text() == "Invoice reviewer"
+        assert "API key · Invoice review" in await panel.inner_text()
+        assert not await panel.locator("private").count()
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert await panel.locator(".timeline").evaluate("el => el.scrollTop > 0")
+        await page.emulate_media(color_scheme="dark")
+        await page.set_viewport_size({"width":1366,"height":995})
+        await panel.get_by_text("Response JSON").click()
+        assert '"isError":true' in await panel.locator(".payload details").inner_text()
+        await panel.locator(".history-entry").last.click()
+        assert await panel.locator(".diagram code").first.inner_text() == "#26"
+        assert not await panel.locator(".payload pre").count()
+        await panel.get_by_text("Load earlier calls").click()
+        assert await panel.locator(".history-entry").count() == 27
+        assert not stream
+        await panel.get_by_role("button", name="Live map").click()
+        await page.locator("#live-map").wait_for()
+        assert await page.locator("#map-key").input_value() == row["key"]
+        assert await page.locator("#route-hosts [aria-pressed=true]").get_attribute("data-host") == row["host"]
+        assert not await panel.inner_text()
+        assert not stream and not await page.locator("#tracing").is_checked()
+        await page.locator("#logging select:enabled").wait_for()
+        page.once("dialog", lambda dialog: dialog.accept())
+        await page.locator("#logging select").select_option("debug")
+        await page.get_by_text("Recording all calls", exact=False).wait_for()
+        assert changes == [{"id":"Invoice review", "host":"archive", "mode":"debug"}]
+        assert not stream
+        await page.locator("#tracing").check()
+        await page.locator("#terminal .inspect").wait_for()
+        assert len(stream) == 1
+        await page.locator("#tracing").uncheck()
+        assert await page.locator("#stream-state").inner_text() == "Tracing off"
+        await page.locator("#terminal .inspect").click()
+        await panel.locator(".payload pre").first.wait_for()
+        assert len(stream) == 1
+        await panel.get_by_label("Tracing", exact=True).click()
+        await page.locator("#terminal .inspect").wait_for()
+        assert len(stream) == 2
         await browser.close()
 
 
@@ -727,3 +873,97 @@ async def test_resource_grants_are_transactional_and_rotate_scope(tmp_path):
         assert next(k for k in snapshot["keys"] if k["id"] == key)["trusted_hosts"] == [target]
         await post(client, "grant-hosts", id=key, hosts=[target], trusted_hosts=[])
         assert (await grant())[0] != trusted[0]
+
+
+@pytest.mark.asyncio
+async def test_existing_key_agent_name_migration_and_edit(tmp_path):
+    path = str(tmp_path / "db")
+    keys = ApiKeyStore(path)
+    async with console(path) as (client, store):
+        await setup(client, path)
+        devices = DeviceStore(path)
+        invite, _ = await create_new_enrollment(devices)
+        await approve(client, invite.user_code)
+        host, _ = await devices.issue_access_token(invite.device_code)
+        raw = (await post(client, "create-key", label="Finance", hosts=[host.connector_id])).json()["key"]
+        original = (await state(client))["keys"][0]
+        principal = await keys.authenticate(raw)
+        routes = await keys.routes(principal)
+        cookies = client.cookies
+        async with store.transaction() as db:
+            await db.execute("ALTER TABLE minsh_auth_keys DROP COLUMN agent_name")
+    async with console(path) as (client, _):
+        key = original["id"]
+        assert (await post(client, "rename-agent", id=key, agent_name="X")).status_code == 401
+        client.cookies.update(cookies)
+        assert (await state(client))["keys"][0]["agent_name"] == ""
+        for bad in (None, "x" * 81, "bad\nname"):
+            assert (await post(client, "rename-agent", id=key, agent_name=bad)).status_code == 400
+            assert (await post(client, "create-key", label="X", agent_name=bad)).status_code == 400
+        assert (await post(client, "rename-agent", id=key)).status_code == 400
+        assert (await post(client, "rename-agent", id="unknown", agent_name="X")).status_code == 404
+        for value in ("  Финансы  ", "Invoice reviewer", ""):
+            response = await post(client, "rename-agent", id=key, agent_name=value)
+            assert response.json() == {"agent_name": value.strip()}
+            assert (await keys.list_for_principal(principal.id))[0].agent_name == value.strip()
+            current = (await state(client))["keys"][0]
+            assert current["agent_name"] == value.strip() and current["label"] == original["label"]
+            assert await keys.authenticate(raw) == principal
+            assert await keys.routes(principal) == routes
+        await post(client, "revoke-key", id=key)
+        assert (await post(client, "rename-agent", id=key, agent_name="X")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_agent_name_creation_and_maps(tmp_path):
+    pw = pytest.importorskip("playwright.async_api")
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _), pw.async_playwright() as playwright:
+        await setup(client, path)
+        devices = DeviceStore(path)
+        invite, _ = await create_new_enrollment(devices)
+        await approve(client, invite.user_code)
+        host, _ = await devices.issue_access_token(invite.device_code)
+        await ApiKeyStore(path).assign_alias(host.connector_id, "archive")
+
+        async def route(r):
+            url = httpx.URL(r.request.url)
+            if r.request.method == "POST":
+                response = await post(client, url.path.split("/")[-1], **r.request.post_data_json)
+            else:
+                response = await client.get(str(url))
+            await r.fulfill(status=response.status_code, body=response.content,
+                            content_type=response.headers["content-type"])
+
+        browser = await playwright.chromium.launch(executable_path=os.getenv("MINSH_TEST_CHROMIUM"))
+        page = await browser.new_page(viewport={"width": 390, "height": 850})
+        page.set_default_timeout(5000)
+        await page.route("**/*", route)
+        await page.goto(ORIGIN + "/admin?section=keys")
+        form = page.locator("#create")
+        await form.get_by_label("Key name").fill("Finance")
+        await form.get_by_label("Agent name").fill("Invoice reviewer")
+        await form.locator("input[name=hosts]").check()
+        await page.locator("#create-key").click()
+        await page.locator("#done").click()
+        keys = page.locator("#key-list")
+        await keys.get_by_text("Invoice reviewer").click()
+        assert await keys.get_by_label("Agent name").input_value() == "Invoice reviewer"
+        await keys.locator("input[name=hosts]").uncheck()
+        await keys.get_by_label("Agent name").fill("Второй агент")
+        await keys.get_by_text("Save name").click()
+        await keys.get_by_text("Второй агент").wait_for()
+        assert not await keys.locator("input[name=hosts]").is_checked()
+        assert (await state(client))["keys"][0]["hosts"] == [host.connector_id]
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.set_viewport_size({"width":1366,"height":870})
+        await page.locator("[data-section=map]").click()
+        await page.locator("#route-key").get_by_text("Второй агент").wait_for()
+        assert "API key · Finance" in await page.locator("#route-key").inner_text()
+        await page.locator("[data-section=keys]").click()
+        await keys.get_by_label("Agent name").fill("")
+        await keys.get_by_text("Save name").click()
+        await page.get_by_text("Agent name cleared.").wait_for()
+        await page.locator("[data-section=map]").click()
+        await page.locator("#route-key").get_by_text("AI Agent").wait_for()
+        await browser.close()

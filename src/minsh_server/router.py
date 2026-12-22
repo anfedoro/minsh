@@ -19,6 +19,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .auth import current_principal
+from .diagnostics import Scope
 from .models import DeviceMetadata
 from .storage import ApiKeyStore
 from .updates import ClientUpdate
@@ -496,16 +497,19 @@ class Router:
                     self.journal.connection(tunnel.connector_id, "disconnected")
             channel.retire()
 
-    async def invoke(self, command, confirm=None):
+    async def invoke(self, command, confirm=None, *, public=False):
+        original = command
+        command, as_json = output_mode(command) if public else (command, False)
+        display = (original, as_json) if public else None
         if ";" not in command:
-            return await self._single(command, confirm)
+            return await self._single(command, confirm, display)
         try:
             parsed = commands(command)
         except ValueError:
             # Keep malformed requests in the regular error journal.
-            return await self._single(command, confirm)
+            return await self._single(command, confirm, display)
         if len(parsed) == 1:
-            return await self._single(parsed[0][0], confirm)
+            return await self._single(parsed[0][0], confirm, display)
 
         # Each operation gets fresh grant checks, its own request ID and audit
         # event. A one-shot approval cannot cover or replay a sequence.
@@ -519,7 +523,7 @@ class Router:
         for index, (line, _) in enumerate(parsed, 1):
             try:
                 async with asyncio.timeout(deadline - monotonic()):
-                    result = await self._single(line, None)
+                    result = await self._single(line, None, sequence=True)
             except TimeoutError:
                 result = fail("Sequence timed out. Check the last operation before retrying.")
             if result.isError:
@@ -533,17 +537,23 @@ class Router:
                 return fail("operation limit exceeded")
             if result.isError:
                 break
-        return combined
+        return public_result(combined, as_json) if public else combined
 
-    async def _single(self, command, confirm):
+    async def _single(self, command, confirm, display=None, *, sequence=False):
         started = monotonic()
         token = secrets.token_hex(16)
         category = "internal_error"
         principal = current_principal()
         event = {"id": sha256(token.encode()).hexdigest()[:32], "key": principal.key_id,
                  "action": "minsh", "sent": False, "returned": False}
+        context = {}
+        result = None
         try:
-            result, category = await self._invoke(command, token, event, confirm)
+            result, category = await self._invoke(command, token, event, context, confirm)
+            if display:
+                result = public_result(result, display[1])
+                if category == "success" and result.isError:
+                    category = "output_limit"
             return result
         except asyncio.CancelledError:
             category = "cancelled"
@@ -553,6 +563,17 @@ class Router:
             if self.journal:
                 outcome = category if category in ("success", "denied") else "error"
                 event.update(reason=category, outcome=outcome, duration=duration)
+                # A sequence can span grants. Only retain the individual operation
+                # and its own result, never the surrounding commands or combined output.
+                if sequence:
+                    event["sequence"] = True
+                if scope := context.get("scope"):
+                    try:
+                        self.journal.diagnostics.record(
+                            scope, started, event, display[0] if display else command, result
+                        )
+                    except Exception:
+                        LOGGER.warning("Request details unavailable")
                 self.journal.publish(principal.id, event, "finished")
             # Correlate with a frame without logging its raw ID or caller data.
             LOGGER.info(
@@ -572,7 +593,7 @@ class Router:
                 self.journal.gaps = True
             LOGGER.warning("Host count unavailable")
 
-    async def _invoke(self, command, token: str, event, confirm=None) -> tuple[CallToolResult, str]:
+    async def _invoke(self, command, token: str, event, context, confirm=None) -> tuple[CallToolResult, str]:
         principal = current_principal()
         if not principal.key_id:
             return fail(), "denied"
@@ -655,6 +676,8 @@ class Router:
             event["host"] = await self._metric(self.keys.count_denied(principal, host))
             return fail(), "denied"
         event["host"] = row["connector_id"]
+        if self.journal and row.get("grant_id"):
+            context["scope"] = Scope(principal.id, principal.key_id, event["host"], row["grant_id"])
         channel = self.current(row)
         if not channel:
             await self._metric(self.keys.count(row["connector_id"], "error"))
@@ -950,7 +973,6 @@ def create_gateway(settings, router, *, interactive=False):
             response = await session.elicit_form(message, FORM, ctx.request_context.request_id)
             return accepted(response.model_dump(exclude_none=True))
 
-        line, as_json = output_mode(command)
-        return public_result(await router.invoke(line, confirm) if interactive else await router.invoke(line), as_json)
+        return await router.invoke(command, confirm if interactive else None, public=True)
 
     return server

@@ -82,7 +82,7 @@ function clearBackup() {
   $("register-backup").hidden = true;
 }
 
-function select(name) {
+function select(name, request) {
   section = ["overview", "map", "events", "hosts", "keys", "security", "guide"].includes(name) ? name : "overview";
   closeTip();
   clearKey();
@@ -98,7 +98,7 @@ function select(name) {
     }
     else tab.removeAttribute("aria-current");
   }
-  ownerConsole.selected(section);
+  ownerConsole.selected(section, request);
 }
 
 function element(tag, text, className) {
@@ -1022,6 +1022,27 @@ async function changeAccess(action, id) {
   notice(action === "delete-host" ? "Host deleted." : "Access revoked.");
 }
 
+// Renaming an agent must never submit the access editor's draft.
+function agentForm(key, caption) {
+  const form = element("form", "", "agent-form");
+  const label = element("label", "Agent name (optional)");
+  const input = element("input");
+  input.name = "agent_name";
+  input.maxLength = 80;
+  input.placeholder = "AI Agent";
+  input.value = key.agent_name || "";
+  label.append(input);
+  const save = element("button", "Save name", "quiet");
+  form.append(label, save);
+  bind(form, async () => {
+    const {agent_name} = await api("rename-agent", {id:key.id, agent_name:input.value});
+    input.value = key.agent_name = agent_name;
+    caption.textContent = agent_name;
+    notice(agent_name ? "Agent name updated." : "Agent name cleared.");
+  });
+  return form;
+}
+
 function keyList(keys, hosts, expanded) {
   const list = $("key-list");
   list.replaceChildren();
@@ -1032,15 +1053,18 @@ function keyList(keys, hosts, expanded) {
     panel.name = "api-keys";
     const summary = element("summary", "");
     const count = key.hosts.length;
+    const title = element("span", key.label);
+    const caption = element("small", key.agent_name || "");
+    title.append(caption);
     summary.append(
-      element("span", key.label),
+      title,
       element("span", count + (count === 1 ? " host" : " hosts"), "count"),
       element("small", key.used ? "Last used " + new Date(key.used).toLocaleString() : "Never used")
     );
     panel.append(summary);
     panel.addEventListener("toggle", () => {
       if (panel.open && !panel.querySelector("form")) {
-        panel.append(element("small", "Key ID " + key.id), grantForm(hosts, key));
+        panel.append(element("small", "Key ID " + key.id), agentForm(key, caption), grantForm(hosts, key));
       }
     });
     row.append(panel);
@@ -1129,9 +1153,9 @@ bind($("save-backup"), async () => {
     $("cancel-backup").disabled = false;
   }
 });
-async function navigate(name, expanded) {
+async function navigate(name, expanded, request) {
   history.replaceState(null, "", "?section=" + name);
-  select(name);
+  select(name, request);
   window.scrollTo(0, 0);
   if (expanded || ownerConsole.needsRefresh(name)) await load(expanded);
 }
@@ -1157,7 +1181,9 @@ bind($("approve"), async () => {
 bind($("create"), async form => {
   const access = newAccess();
   const hosts = access.hosts;
-  const result = await api("create-key", {label: form.elements.label.value, ...access});
+  const result = await api("create-key", {
+    label: form.elements.label.value, agent_name: form.elements.agent_name.value, ...access
+  });
   form.reset();
   updateCreateLabel();
   $("issued-access").classList.toggle("unassigned", !hosts.length);

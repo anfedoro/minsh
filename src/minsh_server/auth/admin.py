@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from minsh_server import __version__
+from minsh_server.diagnostics import Scope
 from minsh_server.events import mount_events
 from minsh_server.limits import EnrollmentRateLimiter
 from minsh_server.router import console_inventory
@@ -328,7 +329,7 @@ def mount_admin(
             )
             api_keys = await rows(
                 db,
-                """SELECT key_id AS id,label,created_at AS created,last_used_at AS used
+                """SELECT key_id AS id,label,agent_name,created_at AS created,last_used_at AS used
                                       FROM minsh_auth_keys WHERE principal_id=? AND revoked_at IS NULL
                                       ORDER BY created_at DESC""",
                 (principal,),
@@ -530,6 +531,40 @@ def mount_admin(
                 await db.execute(
                     "DELETE FROM admin_sessions WHERE digest=?", (_digest(cookie),)
                 )
+            elif action in ("logging", "request-detail"):
+                host = field(data, "host")
+                grant = await one(db, """SELECT grant_id FROM minsh_host_grants
+                    JOIN minsh_auth_keys USING(key_id) JOIN connectors USING(connector_id)
+                    JOIN tunnels USING(connector_id) WHERE principal_id=? AND owner_principal_id=?
+                    AND key_id=? AND connector_id=? AND revoked_at IS NULL AND status='ACTIVE'""",
+                    (principal, principal, target, host))
+                if not grant or not grant[0] or not router or not router.journal:
+                    raise HTTPException(404, "Refresh the map and select an assigned host.")
+                scope = Scope(principal, target, host, grant[0])
+                diagnostics = router.journal.diagnostics
+                if action == "request-detail":
+                    output = {"detail": diagnostics.read(scope, field(data, "request", 32))}
+                else:
+                    if "mode" in data:
+                        mode = field(data, "mode", 16)
+                        if mode not in ("standard", "errors", "debug", "clear"):
+                            raise HTTPException(400, "Invalid logging mode.")
+                        events.append(("logging-" + mode, host))
+                    else:
+                        output = diagnostics.status(scope)
+            elif action == "rename-agent":
+                if "agent_name" not in data:
+                    raise HTTPException(400, "Provide an agent name or an empty string to clear it.")
+                name = field(data, "agent_name", 80)
+                changed = await db.execute(
+                    """UPDATE minsh_auth_keys SET agent_name=?
+                       WHERE principal_id=? AND key_id=? AND revoked_at IS NULL""",
+                    (name, principal, target),
+                )
+                if not changed.rowcount:
+                    raise HTTPException(404, "Key not found.")
+                output = {"agent_name": name}
+                events.append((action, ""))
             elif action in ("create-key", "grant-hosts"):
                 selected = data.get("hosts", [])
                 if not isinstance(selected, list) or not all(
@@ -557,7 +592,7 @@ def mount_admin(
                         or not set(trusted) <= set(selected)):
                     raise HTTPException(400, "Invalid confirmation settings.")
                 if action == "create-key":
-                    key, raw = await keys.create_in(db, principal, label(data))
+                    key, raw = await keys.create_in(db, principal, label(data), field(data, "agent_name", 80))
                     target = key.key_id
                     output = {"key": raw}
                     events.append(("create-key", ""))
@@ -671,6 +706,9 @@ def mount_admin(
                 )
                 await db.execute("""DELETE FROM minsh_access_history WHERE rowid NOT IN
                     (SELECT rowid FROM minsh_access_history ORDER BY rowid DESC LIMIT 500)""")
+        if action == "logging" and "mode" in data:
+            diagnostics.configure(scope, mode)
+            output = diagnostics.status(scope)
         if action == "approve":
             await waiter.notify(approved.enrollment_id)
         if action == "revoke-host":

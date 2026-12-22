@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .auth import current_principal
-from .router import FORM, accepted, fail, output_mode, public_result
+from .router import FORM, accepted, fail
 
 VERSION = "2026-07-28"
 META = "io.modelcontextprotocol/"
@@ -205,10 +205,9 @@ class ChatTransport:
         owner = (principal.id, principal.key_id)
         command = params["arguments"]["command"]
         digest = sha256(command.encode()).digest()
-        line, as_json = output_mode(command)
 
         def finish(result):
-            return public_result(result, as_json).model_dump(mode="json", by_alias=True, exclude_none=True)
+            return result.model_dump(mode="json", by_alias=True, exclude_none=True)
 
         if "requestState" in params or "inputResponses" in params:
             token = params.get("requestState")
@@ -227,7 +226,7 @@ class ChatTransport:
             return finish(await p.task)
 
         if not supports:
-            return finish(await self.router.invoke(line))
+            return finish(await self.router.invoke(command, public=True))
         loop = asyncio.get_running_loop()
         prompt, answer = loop.create_future(), loop.create_future()
 
@@ -235,7 +234,7 @@ class ChatTransport:
             prompt.set_result(message)
             return await answer
 
-        task = asyncio.create_task(self.router.invoke(line, confirm))
+        task = asyncio.create_task(self.router.invoke(command, confirm, public=True))
         try:
             await asyncio.wait((task, prompt), return_when=asyncio.FIRST_COMPLETED)
             if task.done():

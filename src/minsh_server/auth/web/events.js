@@ -1,13 +1,13 @@
 "use strict";
 
-// Only server-selected metadata enters either view. No command reconstruction or replay.
+// The stream and history carry metadata. Only the selected entry fetches private details.
 const activity = (() => {
-  let snapshot, view, offset = 0, ticket = 0, stream, paused = false, key;
-  let missed = false, motionCount = 0;
+  let snapshot, view, offset = 0, ticket = 0, stream, key;
+  let missed = false, motionCount = 0, returnTo;
   const entries = new Map();
   const labels = {
     responded:"Response sent", rpc_error:"JSON-RPC error", http_error:"Transport error",
-    host_error:"Host reported an error", offline:"Host offline", busy:"Host busy",
+    output_limit:"Output limit exceeded", host_error:"Host reported an error", offline:"Host offline", busy:"Host busy",
     denied:"Access denied", success:"Success", interrupted:"Interrupted · outcome unknown",
     timeout:"Timed out · outcome unknown", cancelled:"Cancelled", invalid_command:"Invalid command",
     invalid_cache:"Invalid cache response", internal_error:"Server error", disconnected:"Disconnected",
@@ -67,7 +67,7 @@ const activity = (() => {
         item.append(edit);
         if (grant(row).hosts.includes(row.host)) {
           const map = element("button","Show on map →","text");
-          bind(map, () => ownerConsole.showRoute(row.key, row.host));
+          bind(map, () => navigate("map", undefined, row));
           item.append(map);
         }
       }
@@ -78,20 +78,284 @@ const activity = (() => {
     return item;
   }
 
+  function drawRequest(panel, row) {
+    const summary = element("div", "", "split request-summary");
+    const title = element("h2", "Recorded request");
+    title.tabIndex = -1;
+    const time = element("time", row.time.slice(0,10) + " " + stamp(row) + " UTC");
+    time.dateTime = row.time;
+    summary.append(title, time);
+    const ref = element("code", "#" + row.id);
+    const sent = row.sent || row.returned;
+    const path = element("div", "", "request-path");
+    function node(icon, name, caption) {
+      const card = element("div", "", "node");
+      card.append(ownerConsole.icon(icon), element("strong", name), element("small", caption));
+      return card;
+    }
+    const source = node("agent", grant(row)?.agent_name || "AI Agent", "API key · " + keyName(row));
+    const server = node("tool", "MINSH", sent ? "Forwarded to host" : "Handled at server");
+    const destination = node("hosts", hostName(row), row.returned ? "Host replied" :
+      sent ? "No reply recorded" : "Not contacted");
+    const branch = element("span", "", "request-link" + (sent ? "" : " unsent"));
+    if (!sent) destination.classList.add("unsent");
+    if (row.returned) branch.classList.add("reply");
+    // A missing reply does not establish that the host received or failed the call.
+    if (!sent) server.classList.add("endpoint-result", row.outcome);
+    else if (!row.returned) branch.classList.add("unconfirmed");
+    else if (row.reason === "host_error" || row.outcome === "success") {
+      destination.classList.add("endpoint-result", row.outcome);
+    }
+    path.append(source, element("span", "", "request-link"), server, branch, destination);
+
+    const details = element("div", "", "request-result");
+    const action = row.action === "tool" && !row.background ? "Tool call" : verb(row);
+    details.append(element("code", join([action, tool(row)])),
+      element("span", result(row), "badge " + row.outcome));
+    if (row.background) details.append(element("small", "This event covers submission only."));
+    if (sent && row.action === "tool" && !row.tool) {
+      details.append(element("small", row.service ? "Tool name not recorded." :
+        "Service and tool names were not recorded for this request."));
+    }
+    panel.replaceChildren(summary, ref, path, details);
+  }
+
+  function recordedRoute(row) {
+    const panel = $("recorded-route");
+    const header = element("div", "", "split");
+    const back = element("button", "← Back to events", "text");
+    bind(back, () => {
+      returnTo = row.id;
+      return navigate("events");
+    });
+    const live = element("button", "Live map →", "quiet");
+    bind(live, () => ownerConsole.showRoute(row.key, row.host));
+    const trace = element("input");
+    trace.type = "checkbox";
+    const toggle = element("label", "", "trace-toggle");
+    toggle.append(trace, "Tracing");
+    trace.onchange = async () => {
+      await ownerConsole.showRoute(row.key, row.host);
+      if (!$("tracing").checked) $("tracing").click();
+    };
+    header.append(back, toggle, live);
+
+    const diagram = element("div", "", "diagram");
+    const options = element("div");
+    const history = element("details", "", "history");
+    history.open = true;
+    history.append(element("summary", "Request log · History · UTC"));
+    const list = element("div", "", "timeline");
+    list.tabIndex = 0;
+    history.append(list);
+    panel.replaceChildren(header, diagram, options, history);
+    drawRequest(diagram, row);
+    diagram.querySelector("h2").focus({preventScroll:true});
+    logging(options, row);
+    browse(list, diagram, row);
+  }
+
+  function logging(container, row) {
+    const bar = element("div", "", "logging");
+    const scope = {id:row.key, host:row.host};
+    clearTimeout(container.expiration);
+    const name = keyName(row) + " → " + hostName(row);
+    const select = element("select");
+    select.setAttribute("aria-label", "Logging for " + name);
+    select.append(new Option("Standard", "standard"), new Option("Errors only", "errors"),
+      new Option("Debug", "debug"));
+    const caption = element("label", "Logging ");
+    caption.append(select);
+    const status = element("small");
+    const clear = element("button", "Clear details", "text");
+    clear.hidden = select.disabled = true;
+    bar.append(caption, element("span", name), status, clear);
+    container.replaceChildren(bar);
+    let current;
+    function show(data) {
+      if (!bar.isConnected) return;
+      clearTimeout(container.expiration);
+      current = select.value = data.mode;
+      select.disabled = false;
+      clear.hidden = current === "standard" && !data.count;
+      if (current === "standard") {
+        status.textContent = data.count ? "New calls · metadata only" : "Metadata only";
+      } else {
+        const end = new Date(Date.now() + data.remaining * 1000);
+        status.textContent = "Recording " + (current === "errors" ? "errors" : "all calls") +
+          " until " + end.toISOString().slice(11,19) + " UTC";
+        container.expiration = setTimeout(() => { if (bar.isConnected) refreshMode(); }, data.remaining * 1000 + 100);
+      }
+    }
+    async function refreshMode() {
+      try {
+        show(await api("logging", scope));
+      } catch {
+        bar.replaceChildren(element("small", "Logging settings unavailable. Refresh the map."));
+      }
+    }
+    async function change(mode) {
+      select.disabled = true;
+      try {
+        show(await api("logging", {...scope, mode}));
+        return true;
+      } catch (error) {
+        notice(error.message, true);
+        await refreshMode();
+      }
+    }
+    select.onchange = () => {
+      const mode = select.value;
+      const calls = mode === "errors" ? "failed calls only (excludes denied calls)" : "all calls, including denied calls";
+      if (mode !== "standard" && !confirm("Record " + calls + " for " + name + " for 15 minutes? " +
+          "Commands and responses may contain secrets or file contents. The owner can view them " +
+          "for up to one hour in server memory. Tracing is independent.")) {
+        select.value = current;
+        return;
+      }
+      change(mode);
+    };
+    bind(clear, async () => {
+      if (!confirm("Stop recording and delete stored details for " + name + "?")) return;
+      if (!await change("clear")) return;
+      if (bar.isConnected && view === "recorded") {
+        const detail = $("recorded-route").querySelector(".payload");
+        if (detail) {
+          clearTimeout(expiry);
+          detail.replaceWith(element("div", "Details cleared.", "payload"));
+        }
+      }
+    });
+    refreshMode();
+  }
+
+  let expiry;
+  async function showDetails(block, row) {
+    clearTimeout(expiry);
+    if (!row.capture) {
+      block.append(element("small", "Command and response were not recorded for this call."));
+      return;
+    }
+    block.textContent = "Loading details…";
+    try {
+      const {detail} = await api("request-detail", {id:row.key, host:row.host, request:row.id});
+      if (!block.isConnected) return;
+      const expired = () => { block.textContent = "Details expired or cleared. Only metadata remains."; };
+      if (!detail) return expired();
+      const request = element("div");
+      request.append(element("strong", "Request"), element("pre", detail.command));
+      const response = element("div");
+      response.append(element("strong", row.sequence ? "Operation result" : "Response"));
+      const raw = element("pre", detail.response || "No response recorded.");
+      let content;
+      try {
+        content = JSON.parse(detail.response).content;
+      } catch {
+        // A truncated preview may end mid-field. Keep the original text.
+      }
+      if (Array.isArray(content) && content.length && content.every(b => b.type === "text")) {
+        const full = element("details");
+        full.append(element("summary", "Response JSON"), raw);
+        response.append(element("pre", content.map(b => b.text).join("\n")), full);
+      } else response.append(raw);
+      block.replaceChildren(request, response);
+      const mode = row.capture === "errors" ? "Errors only" : "Debug";
+      block.append(element("small", "Recorded in " + mode + (detail.truncated ? " · Preview truncated at 64 KiB per field." : "")));
+      if (row.sequence) block.append(element("small", "One command from a sequence. Other commands are recorded separately."));
+      expiry = setTimeout(expired, detail.remaining * 1000);
+    } catch {
+      block.textContent = "Could not load request details. Check access and reopen this event.";
+    }
+  }
+
+  async function browse(list, diagram, selected) {
+    const params = new URLSearchParams({key:selected.key, host:selected.host});
+    let rows = [];
+    try {
+      rows = (await api("events/history?" + params)).events;
+    } catch {
+      list.before(element("small", "Nearby requests unavailable."));
+    }
+    if (!list.isConnected) return;
+    let index = rows.findIndex(r => r.id === selected.id);
+    // A live event can reach the browser just before the journal writer flushes.
+    if (index < 0) {
+      index = rows.findIndex(r => r.time > selected.time);
+      if (index < 0) index = rows.length;
+      rows.splice(index, 0, selected);
+    }
+    const before = element("button", "Load earlier calls", "text");
+    const after = element("button", "Load later calls", "text");
+    list.append(before, after);
+    function choose(button, row) {
+      list.querySelector('[aria-current]')?.removeAttribute("aria-current");
+      list.querySelector(".payload")?.remove();
+      button.setAttribute("aria-current", "true");
+      const block = element("div", "", "payload");
+      button.after(block);
+      drawRequest(diagram, row);
+      function align() {
+        list.scrollTop += button.getBoundingClientRect().top - list.getBoundingClientRect().top - 40;
+      }
+      align();
+      const position = list.scrollTop;
+      showDetails(block, row).then(() => {
+        if (block.isConnected && list.scrollTop === position) align();
+      });
+    }
+    function entry(row) {
+      const button = element("button", "", "history-entry");
+      button.append(element("time", row.time.slice(5,10) + " " + stamp(row)),
+        element("span", join([verb(row), tool(row)])), element("span", result(row), "badge " + row.outcome));
+      button.onclick = () => choose(button, row);
+      return button;
+    }
+    let first = index, last = index + 1;
+    const anchor = entry(selected);
+    before.after(anchor);
+    function earlier() {
+      const start = Math.max(0, first - 20);
+      before.after(...rows.slice(start, first).map(entry));
+      first = start;
+      before.hidden = !first;
+    }
+    function later() {
+      after.before(...rows.slice(last, last + 20).map(entry));
+      last += 20;
+      after.hidden = last >= rows.length;
+    }
+    before.onclick = () => {
+      const top = list.scrollTop, height = list.scrollHeight;
+      earlier();
+      list.scrollTop = top + list.scrollHeight - height;
+    };
+    after.onclick = later;
+    earlier();
+    later();
+    choose(anchor, selected);
+  }
+
   function accessLabel(target, name) {
     const describe = id => snapshot.keys.find(k => k.id === id)?.label ||
       snapshot.hosts.find(h => h.id === id)?.alias || id;
     return join([describe(target),describe(name)]);
   }
 
-  async function refresh() {
+  async function refresh(focusId) {
     const serial = ++ticket;
     const params = new URLSearchParams({day:$("event-day").value, category:$("event-category").value,
       outcome:$("event-result").value, offset});
     try {
       const data = await api("events?" + params);
       if (serial !== ticket) return;
-      $("records").replaceChildren(...data.events.map(record));
+      const records = data.events.map(record);
+      $("records").replaceChildren(...records);
+      const previous = focusId && records[data.events.findIndex(row => row.id === focusId)];
+      if (previous) {
+        previous.open = true;
+        previous.querySelector("summary").focus({preventScroll:true});
+        previous.scrollIntoView({block:"center"});
+      }
       if (!data.events.length) $("records").append(element("p",
         "No retained events match these filters. Older totals may predate the journal."));
       $("newer").disabled = offset === 0;
@@ -115,7 +379,7 @@ const activity = (() => {
 
   function pulse(row) {
     const area = $("routes"), wires = area.querySelector(".wires");
-    if (!wires || !$("motion").checked || reduced.matches || motionCount >= 18) return;
+    if (!wires || !$("tracing").checked || reduced.matches || motionCount >= 18) return;
     const paths = [...wires.querySelectorAll("path")];
     const main = paths.find(p => p.dataset.target === "route-server");
     const branch = paths.find(p => row.host && p.dataset.target === row.host);
@@ -131,7 +395,7 @@ const activity = (() => {
     motionCount++;
     legs.forEach((path, i) => {
       setTimeout(() => {
-        if (!wires.isConnected || paused || !$("motion").checked || reduced.matches) return;
+        if (!wires.isConnected || !$("tracing").checked || reduced.matches) return;
         const ns = "http://www.w3.org/2000/svg";
         const dot = document.createElementNS(ns,"circle");
         dot.setAttribute("class","packet " + (back ? row.outcome : "outbound"));
@@ -199,6 +463,11 @@ const activity = (() => {
       }
       entry.reply.textContent = stamp(row) + "  #" + row.id.slice(0,8) + "  ← " + result(row);
       entry.reply.className = row.outcome;
+      if (row.host && grant(row)?.hosts.includes(row.host)) {
+        const inspect = element("button", row.capture ? "Details" : "History", "inspect");
+        bind(inspect, () => navigate("map", undefined, row));
+        entry.reply.append(" ", inspect);
+      }
       entry.done = true;
     }
     $("log-count").textContent = "· " + entries.size;
@@ -207,6 +476,7 @@ const activity = (() => {
   function keyChanged(value) {
     if (key === value) return;
     key = value;
+    $("terminal").classList.toggle("idle", !$("tracing").checked);
     entries.clear();
     $("terminal").replaceChildren();
     $("log-count").textContent = "";
@@ -217,7 +487,7 @@ const activity = (() => {
     stream = null;
   }
   function connect() {
-    if (stream || view !== "map" || paused || document.hidden) return;
+    if (stream || view !== "map" || !$("tracing").checked || document.hidden) return;
     $("stream-state").textContent = "Connecting…";
     const source = stream = new EventSource("/admin/stream");
     source.onmessage = event => {
@@ -247,25 +517,34 @@ const activity = (() => {
       });
     };
   }
-  function select(name, data) {
-    view = name;
+  function select(name, data, request) {
+    clearTimeout(expiry);
+    view = request ? "recorded" : name;
     ticket++;
     state(data);
-    if (name === "events") refresh();
-    if (name === "map") connect();
+    $("recorded-route").hidden = !request;
+    $("live-map").hidden = Boolean(request);
+    if (request) recordedRoute(request);
+    else $("recorded-route").replaceChildren();
+    if (name === "events") refresh(returnTo);
+    returnTo = null;
+    if (view === "map") connect();
     else {
       stop();
       keyChanged(null);
-      paused = false;
-      $("pause").textContent = "Pause";
+      $("tracing").checked = false;
+      $("stream-state").textContent = "Tracing off";
+      $("stream-state").removeAttribute("data-offline");
     }
   }
   function clear() {
+    clearTimeout(expiry);
     view = null;
     ticket++;
     stop();
     keyChanged(null);
     $("records").replaceChildren();
+    $("recorded-route").replaceChildren();
     snapshot = null;
   }
   function init() {
@@ -285,16 +564,19 @@ const activity = (() => {
       refresh();
       window.scrollTo(0,0);
     };
-    $("pause").onclick = () => {
-      paused = !paused;
-      $("pause").textContent = paused ? "Resume" : "Pause";
-      if (paused) {
+    $("tracing").checked = false;
+    $("tracing").onchange = () => {
+      $("terminal").classList.toggle("idle", !$("tracing").checked);
+      if ($("tracing").checked) {
+        $("request-log").open = true;
+        connect();
+      } else {
         stop();
         log({stage:"gap"});
-        $("stream-state").textContent = "Paused";
-      } else connect();
+        $("stream-state").textContent = "Tracing off";
+        $("routes").querySelectorAll(".packet").forEach(dot => dot.remove());
+      }
     };
-    $("motion").checked = !reduced.matches;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && stream) {
         stop();
@@ -305,5 +587,5 @@ const activity = (() => {
     window.addEventListener("pagehide", stop);
     window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
   }
-  return {init,select,state,open,keyChanged,refresh,clear,accessLabel};
+  return {init,select,state,open,keyChanged,refresh,clear,accessLabel,logging};
 })();

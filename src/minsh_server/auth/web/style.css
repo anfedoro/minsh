@@ -162,6 +162,9 @@ rect.error,.legend :last-child::before {fill:var(--danger);background:var(--dang
   .metric .glyph {display:none}
 }
 #create, #key-list form { flex-wrap: wrap }
+#create > label, .agent-form > label { flex: 1 1 14rem; min-width: 0 }
+.agent-form { align-items: end; margin: .75rem 0 }
+#key-list summary > span:first-child { overflow-wrap: anywhere }
 .grants { flex: 1 1 100%; margin: .5rem 0; padding: 0; border: 0; min-width: 0; font-size: .9rem; font-weight: 400 }
 .grants legend { font-weight: 600; padding: 0; margin-bottom: .45rem }
 #issued-access.unassigned { color: var(--warning); font-weight: 600 }
@@ -391,11 +394,49 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
   .day-tip {font-size:.75rem}
   #window {font-size:.74rem}
 }
+#recorded-route { overflow-wrap: anywhere }
+#recorded-route .text { padding-inline: 0 }
+.request-summary { margin: 1rem 0 .25rem; gap: .35rem }
+.request-summary time, #recorded-route .diagram > code { font-size: .86rem; color: var(--muted) }
+.request-path {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10% minmax(0, 1fr) 10% minmax(0, 1fr);
+  align-items: center;
+  margin-block: .6rem;
+  padding: .8rem 2%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--muted) 19%, transparent) .8px, transparent 1px) 0 0 / 15px 15px;
+}
+.request-path .node { width: 100%; align-self: stretch; min-height: 90px; padding: .55rem }
+.request-path .glyph { color: var(--accent) }
+.request-path .endpoint-result { border-color: var(--accent); background: var(--tint) }
+.request-path .endpoint-result.error, .request-path .endpoint-result.denied { border-color: currentColor }
+.request-path .endpoint-result .glyph, .request-path .endpoint-result small { color: inherit }
+.request-path .node.unsent { color: var(--muted); border-style: dashed }
+.request-link.unsent { color: var(--muted); border-top-style: dashed }
+.request-link.unconfirmed { color: var(--warning); border-top-style: dashed }
+.request-path .unsent .glyph { color: inherit }
+.request-link { position: relative; border-top: 2px solid currentColor; margin-inline: .35rem; color: var(--accent) }
+.request-link:not(.unsent)::after, .request-link.reply::before {
+  content: ""; position: absolute; right: 0; top: -5px; width: 6px; height: 6px;
+  border-top: 2px solid; border-right: 2px solid; transform: rotate(45deg);
+}
+.request-link.reply::before { left: 0; transform: rotate(-135deg) }
+.request-result {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: .85rem 1rem; gap: .55rem; background: var(--bg); border-radius: 9px;
+}
+.request-result small { flex-basis: 100%; margin: 0 }
+.request-result .badge { font-weight: 600 }
+@container(max-width: 600px) {
+  .request-path { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 2.4rem auto 2.4rem auto; padding: .6rem 0 }
+  .request-path .node { min-height: 0; padding: .7rem; gap: .1rem }
+  .request-link { width: 1.7rem; margin: auto; transform: rotate(90deg) }
+}
 .live-bar {margin-top:.8rem;font-size:.86rem;color:var(--muted)}
 .live-bar #stream-state[data-offline] {color:var(--warning)}
 .node .reported {color:var(--accent);font-weight:600}
-.live-bar label {margin-left:auto;display:flex;align-items:center;gap:.35rem;font-size:inherit}
-.live-bar input {margin:0;accent-color:var(--accent)}
+.live-bar label,.trace-toggle {margin-left:auto;display:flex;align-items:center;gap:.35rem;font-size:inherit}
+.live-bar input,.trace-toggle input {margin:0;accent-color:var(--accent)}
 #stream-state {font-weight:550;color:var(--accent)}
 .packet {stroke:var(--paper);stroke-width:1.2;fill:var(--accent)}
 .packet.outbound {fill:light-dark(#305dde,#97bcff)}
@@ -406,6 +447,7 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 #terminal {background:#0d191e;border-radius:.6rem;padding:.4rem 1rem;overflow:auto;max-height:min(35vh,22rem);
   font:.84rem/1.6 ui-monospace,monospace;color:#d1e5ed;overflow-wrap:anywhere;white-space:pre-wrap}
 #terminal:empty::after {content:"Waiting for requests from this key…";display:block;padding:.8rem 0}
+#terminal.idle:empty::after {content:"Enable Tracing to follow calls from this key."}
 #terminal>div {padding:.45rem 0}
 #terminal>div+div {border-top:1px solid #2c3940}
 #terminal>div>:last-child {color:#b4cad5}
@@ -424,11 +466,38 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 .record summary:hover {background:var(--bg)}
 .record p {margin:.2rem 0 .45rem 1.65rem}
 .record .text {margin-bottom:.5rem}
-.record :is(.error,.auth) {color:var(--danger);background:color-mix(in srgb,var(--danger) 11%,transparent)}
-.record .denied {color:var(--warning);background:color-mix(in srgb,var(--warning) 11%,transparent)}
+.record :is(.error,.auth), #recorded-route .error {color:var(--danger);background:color-mix(in srgb,var(--danger) 11%,transparent)}
+.record .denied, #recorded-route .denied {color:var(--warning);background:color-mix(in srgb,var(--warning) 11%,transparent)}
 @media(max-width:800px) {
   .record summary {grid-template-columns:1rem 1fr;gap:.25rem}
   .record summary>* {grid-column:2;justify-self:start}
   .filters label {flex:1 1 9rem}
-  .live-bar label {margin-left:0}
+  .live-bar label,.trace-toggle {margin-left:0}
+}
+
+.logging {display:flex;align-items:center;gap:.45rem 1rem;flex-wrap:wrap;margin-top:.85rem;font-size:.88rem;overflow-wrap:anywhere}
+.logging label {display:flex;align-items:center;gap:.6rem}
+.logging select {padding:.3rem .6rem}
+.logging small {font-size:inherit;margin:0}
+.logging button {margin-left:auto}
+.history {margin-top:.95rem}
+.history summary {padding:.35rem 0}
+.timeline {max-height:clamp(18rem,43vh,38rem);overflow:auto;border:1px solid var(--line);border-radius:.7rem;overscroll-behavior:contain}
+.history-entry {width:100%;display:grid;grid-template-columns:8rem 1fr auto;align-items:center;gap:.35rem .7rem;
+  padding:.65rem .85rem;text-align:left;background:var(--paper);color:var(--ink);border:0;border-top:1px solid var(--line);border-radius:0}
+.history-entry time {font-size:.84rem;font-weight:450;color:var(--muted)}
+.history-entry:hover,.history-entry[aria-current] {background:var(--tint)}
+.history-entry:focus-visible {outline-offset:-3px}
+.history-entry[aria-current],.payload {box-shadow:inset 3px 0 var(--accent)}
+.payload {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem;padding:.75rem .95rem;font-size:.87rem}
+.payload pre {margin:.3rem 0 .65rem;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;
+  padding:.65rem .85rem;background:var(--bg);color:var(--ink);border-radius:.45rem;font:.86rem/1.5 ui-monospace,monospace}
+.timeline>.text {width:100%}
+#terminal .inspect {color:#79e6c1;font-size:inherit;background:transparent;padding:0 .4rem;text-decoration:underline}
+#recorded-route .diagram code {overflow-wrap:anywhere}
+@container(max-width: 650px) {
+  .payload {grid-template-columns:minmax(0,1fr)}
+  .history-entry {grid-template-columns:1fr auto}
+  .history-entry .badge {grid-column:1 / -1;justify-self:start}
+  .history-entry span {min-width:0}
 }

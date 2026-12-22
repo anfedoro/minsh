@@ -347,7 +347,8 @@ async def test_agent_sequence(monkeypatch):
         assert (await gateway.invoke(line)).isError
     sent = []
 
-    async def one(line, confirm):
+    async def one(line, confirm, *, sequence):
+        assert sequence
         sent.append(line)
         if len(sent) == 3:
             return router.fail()
