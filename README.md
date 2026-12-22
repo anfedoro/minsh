@@ -22,7 +22,7 @@ ls /nas.host/workspace/invoices/2026
 Try it on one Linux machine with two small files. Then take away access to
 one file and see what the agent can still verify.
 
-[What the agent sees](#what-the-agent-sees) · [Start a server](#start-a-server) · [Install a client](#install-the-client) · [Connect a chat](#connect-a-chat)
+[Playground](#try-playground) · [What the agent sees](#what-the-agent-sees) · [Start a server](#start-a-server) · [Install a client](#install-the-client) · [Connect a chat](#connect-a-chat)
 
 ## Demo · Did we already pay this invoice?
 
@@ -166,6 +166,23 @@ invoice as open. The agent leaves this draft for the user to review.
 >
 > Hi Anna, our bank shows €480 settled on 12 May. Could you match the
 > payment to this invoice using reference NP-0927? Thanks!
+
+## Try Playground
+
+After you [start the server](#start-a-server) and [connect a host](#install-the-client),
+open **Tools → Playground** in the owner console. Pick a model, choose the
+folders and tools it may use under **Test access**, and ask a question.
+The built-in agent works without a MINSH API key. Your model provider may
+require its own key and receives the prompt and tool results.
+
+![Playground checks a fictional invoice against a bank export on a second host. The request log shows the matching transfers.](docs/playground.png)
+
+Select a call in the chat to see where it went and what came back.
+The [two-host exercise](docs/quick-start.md#playground-option) uses fictional files.
+**Tool calls are real.** Start with read-only access. Reloading the page
+resets test permissions, even when the conversation is still visible.
+
+[Connect a model, review access and export a run](docs/guide.md#playground)
 
 ## One endpoint, multiple hosts
 
@@ -333,6 +350,17 @@ ls /nas.host
 ls /nas.host/ocr.mcp/bin
 /nas.host/ocr.mcp/bin/read --help
 ```
+
+With 0.4.0 on both ends, the agent can read multiple files in one call.
+For example, on a host sharing a project folder it can compare release notes.
+
+```sh
+ls /nas.host/projects/east /nas.host/projects/west
+cat /nas.host/projects/*/CHANGELOG.md
+```
+
+Each path has its own permission check. Use a separate command per host.
+[Shell examples and limits](docs/guide.md#shell-guide)
 
 ## Feedback
 

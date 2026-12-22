@@ -442,7 +442,7 @@ func outputMode(line string) (string, bool) {
 	if strings.HasSuffix(raw, " --json") || strings.HasSuffix(raw, "\t--json") {
 		commands, err := lex(line)
 		if err == nil {
-			parts := commands[len(commands)-1]
+			parts := commands[len(commands)-1].stages
 			last := parts[len(parts)-1]
 			if len(last) > 1 && last[len(last)-1] == "--json" {
 				return strings.TrimRight(strings.TrimSuffix(raw, "--json"), " \t"), true

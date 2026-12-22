@@ -16,6 +16,12 @@ as able to read the shared files and call all allowed tools on those hosts.
   secrets or file contents. Recording stops after 15 minutes. **Clear details**
   stops it immediately and removes the current grant’s details from server memory.
   See [logging limits](docs/guide.md#inspect-a-request).
+- [Playground](docs/guide.md#playground) uses the owner session with separate
+  test grants. It sends prompts, prior chat turns and tool results to the
+  configured model provider. Use only a trusted provider. Calls and replays
+  can change data. Reloading resets test grants but keeps completed chat
+  turns in the tab. Start a **New chat** when narrowing access. Review full
+  exports for sensitive data before sharing.
 - Use a passkey for the owner console. Store a backup passkey and the
   offline recovery phrase separately from the server and shared folders.
   Approve a host only after comparing its name and code with the client.

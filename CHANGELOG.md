@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0
+
+- **Playground.** Test a prompt from the owner console with a model of your
+  choice. Review Test access, follow calls on the map, inspect failures and
+  export a run. The built-in agent needs no MINSH key. It uses the same
+  routing and host restrictions as external agents. Tool calls are real.
+- **Model controls.** Manage API addresses without restarting the server,
+  select a model and adjust reasoning when the provider advertises levels.
+  The address list starts empty. Completed turns survive reloads in the
+  current tab. Test access resets explicitly and requires a fresh selection.
+- **Overview.** Compare calls and failed calls on one chart. A failed
+  command may reflect invalid input, a timeout or a host or server error.
+- **Virtual shell.** List several paths and read several files on one host,
+  including visible matches of unquoted glob patterns. The introductory
+  tool description now covers `tree` and other built-ins. A trailing
+  `2>/dev/null` is accepted without hiding errors or redirecting output.
+- **Upgrade.** Back up the database, update the server, then update clients
+  for the new path syntax. Review the [Playground guide](docs/guide.md#playground)
+  before sending data to a model provider.
+
 ## 0.3.7
 
 - **Events → Show on map** opens the selected call with its recorded route,

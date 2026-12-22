@@ -83,7 +83,7 @@ function clearBackup() {
 }
 
 function select(name, request) {
-  section = ["overview", "map", "events", "hosts", "keys", "security", "guide"].includes(name) ? name : "overview";
+  section = ["overview", "map", "events", "hosts", "keys", "security", "playground", "guide"].includes(name) ? name : "overview";
   closeTip();
   clearKey();
   clearReview();
@@ -703,7 +703,7 @@ function resourceEditor(parent, host, saved, key, full, forms) {
       const manual = element("div", "", "folder-default");
       manual.append(element("code", item.path), element("small", "Uses permissions set on the host"));
       grid.append(manual);
-      if (existingCustom && item.rediscover) grid.append(serviceButton(host, item, key));
+      if (existingCustom && !key.playground && item.rediscover) grid.append(serviceButton(host, item, key));
     }
     if (item.kind === "tool" && item.discovery !== "auto") add(item.path, item.mode, true, item.local_mode, item);
     if (item.kind !== "mcp" || item.discovery !== "auto") continue;
@@ -718,10 +718,10 @@ function resourceEditor(parent, host, saved, key, full, forms) {
     const changed = pin && pins[item.path] && pins[item.path] !== pin;
     if (changed) delete pins[item.path];
     const toggle = check(card, "Trust this MCP", !!pins[item.path] && (!pin || pins[item.path] === pin));
-    toggle.setAttribute("aria-label", "Trust " + item.path + " for this key");
+    toggle.setAttribute("aria-label", "Trust " + item.path + (key.playground ? " in Playground" : " for this key"));
     toggle.disabled = !pin && !pins[item.path];
     toggle.parentElement.append(hint("Trust this MCP",
-      "Use this service’s own safety hints for this key. Read-only tools can expose private data. Trust only services you have reviewed. Explicit tool grants are separate."));
+      "Use this service’s own safety hints. Read-only tools can expose private data. Trust only services you have reviewed. Explicit tool grants are separate."));
     const notice = element("small", "");
     const service = {
       tools: [],
@@ -750,7 +750,7 @@ function resourceEditor(parent, host, saved, key, full, forms) {
       service.update();
     });
     group.append(element("small", "Read only → Allow · Changes → Ask · Destructive or unknown → Deny. Host limits always apply."));
-    if (existingCustom && item.rediscover) group.append(serviceButton(host, item, key));
+    if (existingCustom && !key.playground && item.rediscover) group.append(serviceButton(host, item, key));
     const list = element("div", "", "discovered-tools");
     const rows = tools.map(t => ({
       row: add(t.path, t.mode, true, t.local_mode, t, list, service),
@@ -824,9 +824,10 @@ function resourceEditor(parent, host, saved, key, full, forms) {
 }
 
 function chooseHosts(panel, hosts, key = {hosts: []}) {
+  const test = key.playground;
   const title = element("legend", "Host access");
   title.append(hint("Host access", "Select hosts this key can use. Unchecking a host removes this key’s access when you save. Other keys stay unchanged."));
-  panel.replaceChildren(title);
+  panel.replaceChildren(...(test ? [] : [title]));
   const editors = [];
   for (const host of hosts.filter(h => h.status === "ACTIVE")) {
     const granted = key.hosts.includes(host.id);
@@ -834,7 +835,7 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
     const group = element("div", "", "grant-host");
     const name = host.alias || host.name;
     const box = check(group, name, granted);
-    box.name = "hosts";
+    box.name = test ? "test-hosts" : "hosts";
     box.value = host.id;
     box.parentElement.append(element("small", host.online ? "Online" : "Offline", host.online ? "status online" : "status"));
     const body = element("div", "");
@@ -846,21 +847,23 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
       const input = check(option, title, checked);
       input.type = "radio";
       input.defaultChecked = checked;
-      input.name = "mode-" + host.id;
+      input.name = (test ? "test-mode-" : "mode-") + host.id;
       option.append(hint(title, help));
       modes.append(option);
       return input;
     }
     const useDefaults = !granted || wasFull;
     const full = mode("Default service settings", useDefaults, "Follow the host’s read-only folder permissions and the defaults of trusted MCP services, including future tools. Saving replaces any custom rules.");
-    const custom = mode("Custom access", !useDefaults, "Choose folders, operations and tools for this key. Only selected permissions apply after you save. The host can restrict them further.");
+    const custom = mode("Custom access", !useDefaults, "Choose folders, operations and tools. Only selected permissions apply after you save. The host can restrict them further.");
     custom.disabled = useDefaults && (!host.scoped || !host.inventory || host.inventory.truncated);
+    if (test && !host.online && !granted) box.disabled = true;
     const editor = element("div", "");
     const note = element("small", "");
     const forms = element("div", "", "form-trust");
     const warning = element("small", "");
-    const trust = check(forms, "Trust this app to confirm Ask calls", key.trusted_hosts?.includes(host.id) || false);
-    trust.parentElement.append(hint("Trust this app", "The app using this key must show a confirmation form to a person. An app can answer automatically. Enable only for a trusted integration, and never share its key."));
+    const trust = check(forms, test ? "Confirm Ask calls in Playground" : "Trust this app to confirm Ask calls",
+      !!key.trusted_hosts?.includes(host.id));
+    if (!test) trust.parentElement.append(hint("Trust this app", "The app using this key must show a confirmation form to a person. An app can answer automatically. Enable only for a trusted integration, and never share its key."));
     let resources;
     const sync = () => {
       body.hidden = !box.checked;
@@ -870,9 +873,11 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
         note.textContent = full.checked && !useDefaults ? "Saving replaces this key’s custom rules." : "";
       }
       note.hidden = !note.textContent;
-      warning.textContent = !trust.checked ? "Ask calls are blocked for this key on this host."
+      warning.textContent = !trust.checked ? (test ? "Ask calls are blocked." : "Ask calls are blocked for this key on this host.")
         : !host.elicitation ? "Ask requires a connected host with confirmation support."
+        : test ? "Ask requires your confirmation for each call."
         : "Ask requires a one-time confirmation in the chat. The app must support MCP forms.";
+      if (test && !custom.disabled) note.hidden = true;
       if (box.checked && !resources) {
         const initial = useDefaults && host.inventory ? customDefaults(host) : key.rules?.[host.id] || {};
         resources = resourceEditor(editor, host, initial, key, full, trust);
@@ -890,14 +895,14 @@ function chooseHosts(panel, hosts, key = {hosts: []}) {
       if (!box.checked) return;
       access.hosts.push(host.id);
       const previous = key.trusted_mcp?.[host.id] || {};
-      if (Object.keys(previous).length !== Object.keys(resources.pins).length ||
+      if (test || Object.keys(previous).length !== Object.keys(resources.pins).length ||
           Object.keys(resources.pins).some(name => previous[name] !== resources.pins[name])) {
         access.trusted_mcp[host.id] = resources.pins;
       }
       if (trust.checked) access.trusted_hosts.push(host.id);
       if (full.checked) {
         // Preserve unchanged grants without overriding newer restrictions from another tab.
-        if (!wasFull) access.full_access.push(host.id);
+        if (test || !wasFull) access.full_access.push(host.id);
         return;
       }
       access.rules[host.id] = resources.read();
@@ -1113,6 +1118,7 @@ ownerConsole.init();
 bind($("login"), form => passkey(link ? "setup" : "login", {label: form.elements.label.value}));
 bind($("logout"), async () => {
   await api("logout", {});
+  playground.clear();
   activity.clear();
   location.replace("/admin");
 });

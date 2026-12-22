@@ -391,6 +391,66 @@ async def test_event_map_uses_recorded_route(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_overview_metric_trends(tmp_path):
+    pw = pytest.importorskip("playwright.async_api")
+    path = str(tmp_path / "db")
+    async with console(path) as (client, _), pw.async_playwright() as playwright:
+        await setup(client, path)
+        data = await state(client)
+        data["today"] = "2026-12-22"
+        data["daily"] = {"2026-12-16": {"success": 99}}
+        data["monitor"] = {"started": "2026-12-19T12:00:00Z", "gaps": False, "daily": {
+            "2026-12-22": {"success": 80, "error": 5, "protocol_success": 7},
+            "2026-12-20": {"success": 32, "denied": 3, "protocol_error": 1},
+        }}
+        data["hosts"] = [{"id": name, "name": name, "status": "ACTIVE", "usage": {}, "online": online}
+                         for name, online in [("one.host", True), ("two.host", False)]]
+
+        async def route(r):
+            url = httpx.URL(r.request.url)
+            if url.path == "/admin/state":
+                await r.fulfill(json=data)
+            elif url.path == "/admin/events":
+                await r.fulfill(json={"events": []})
+            else:
+                asset = await client.get(url.path)
+                await r.fulfill(body=asset.content, content_type=asset.headers["content-type"])
+
+        browser = await playwright.chromium.launch(executable_path=os.getenv("MINSH_TEST_CHROMIUM"))
+        page = await browser.new_page(viewport={"width": 1511, "height": 835})
+        page.set_default_timeout(5000)
+        await page.route("**/*", route)
+        await page.goto(ORIGIN + "/admin?section=overview")
+        cards = page.locator("#metrics")
+        await cards.locator(".calls strong").wait_for()
+        assert await cards.locator("strong").all_text_contents() == ["120", "5", "3", "8", "0", "1 / 2"]
+        assert await cards.locator(".spark").count() == 3
+        assert not await cards.locator(".auth .metric-stats").count()
+        assert await cards.locator(".call-trend .error-point").all_text_contents() == ["5"]
+        assert await cards.locator(".protocol .metric-stats span").all_text_contents() == ["Avg 2", "Peak 7"]
+        assert await cards.locator(".hosts .metric-stats span").all_text_contents() == ["50%", "1 offline"]
+        stats = cards.locator(".call-trend .metric-stats span")
+        assert await cards.locator(".error small").inner_text() == "4.2% of calls"
+        assert await stats.all_text_contents() == ["Peak 85 calls", "Peak 5 failed"]
+        await cards.locator(".call-trend .spark").hover()
+        assert await stats.all_text_contents() == ["19 Dec UTC", "0 calls · 0 failed"]
+        await page.mouse.move(0, 0)
+        assert await stats.all_text_contents() == ["Peak 85 calls", "Peak 5 failed"]
+        await page.set_viewport_size({"width": 390, "height": 844})
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        data["monitor"]["started"] = "2026-12-22T00:00:00Z"
+        data["monitor"]["daily"].pop("2026-12-20")
+        await page.reload()
+        await cards.locator(".calls strong").wait_for()
+        assert await cards.locator(".calls strong").inner_text() == "85"
+        assert not await cards.locator(".spark").count()
+        await cards.get_by_role("button", name="Failed calls").click()
+        assert await page.locator("#event-category").input_value() == "call"
+        assert await page.locator("#event-result").input_value() == "error"
+        await browser.close()
+
+
+@pytest.mark.asyncio
 async def test_console_dashboard_scoped_utc_window(tmp_path):
     path = str(tmp_path / "db")
     devices = DeviceStore(path)

@@ -135,7 +135,7 @@ func settings(c command) (options, error) {
 		}
 		for len(a) > 0 {
 			if c.op == "ls" && strings.HasPrefix(a[0], "/") {
-				return o, errors.New("ls accepts one path. Run a separate ls for each directory")
+				return o, errors.New("put all ls paths together before listing options")
 			}
 			if len(a) < 2 || !strings.HasPrefix(a[0], "-") {
 				return o, fmt.Errorf("expected an option and its value. Run help %s", c.op)

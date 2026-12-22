@@ -999,8 +999,8 @@ func TestDiscoveryErrorsGuideRetryWithoutCallingProvider(t *testing.T) {
 	defer e.Close()
 	tool := "/demo.host/sample.mcp/bin/search"
 	for line, hint := range map[string]string{
-		"ls -la /demo.host/sample.mcp/ /demo.host/private-name/": "one path",
-		"ls /demo.host/docs --limit 5 /demo.host/private-name":   "one path",
+		"ls -la /demo.host/sample.mcp/ /demo.host/private-name/": "access denied",
+		"ls /demo.host/docs --limit 5 /demo.host/private-name":   "before listing options",
 		tool + " --stats private-name":                           "--help",
 		"nohup " + tool + " --stats=true":                        "--help",
 	} {

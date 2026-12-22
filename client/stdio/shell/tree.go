@@ -187,6 +187,25 @@ outer:
 		d := queue[0]
 		queue = queue[1:]
 		nodes, err := e.listing(ctx, who, d.target, d.parts, c.long || strings.ContainsAny(c.flags, "St"))
+		// A named regular file can be listed without reading its contents.
+		if err == unavailable && d.depth == 0 && c.op == "ls" && len(d.parts) > 2 {
+			v := e.volumes[d.parts[1]]
+			if v != nil && v.fs != nil {
+				rel := relative(d.parts)
+				if info, statErr := v.fs.Metadata(rel); statErr == nil && info.Mode().IsRegular() {
+					n := entry(path.Dir(d.target), path.Base(d.target), "file", "")
+					if !v.can(mediaKind(rel), rel) {
+						n.Actions = nil
+					}
+					if c.long || strings.ContainsAny(c.flags, "St") {
+						size := info.Size()
+						n.Size = &size
+						n.Modified = info.ModTime().UTC().Format("2006-01-02T15:04:05Z")
+					}
+					return text(n.line(c), object{"entries": []node{n}, "truncated": false}), nil
+				}
+			}
+		}
 		if err != nil {
 			if d.depth == 0 {
 				return nil, err
@@ -221,36 +240,14 @@ outer:
 				continue
 			}
 			p := append(slices.Clone(d.parts), n.Name)
-			folder := slices.Contains([]string{"directory", "service", "job", "host"}, n.Type)
+			folder := n.folder()
 			if c.op == "tree" && strings.Contains(c.flags, "d") && !folder {
 				continue
 			}
 			if folder && c.op != "ls" && d.depth+1 < o.depth {
 				queue = append(queue, walkDir{n.Path, p, d.depth + 1})
 			}
-			s := n.Path
-			if folder {
-				s += "/"
-			}
-			if c.long {
-				fields := []string{n.Type}
-				if len(n.Actions) != 0 {
-					fields = append(fields, strings.Join(n.Actions, ","))
-				}
-				if n.Size != nil {
-					fields = append(fields, displaySize(*n.Size, strings.Contains(c.flags, "h")))
-				}
-				if n.Modified != "" {
-					fields = append(fields, n.Modified)
-				}
-				s = strings.Join(fields, " ") + " " + s
-				if n.Online {
-					s += " (online)"
-				}
-			}
-			if n.Description != "" {
-				s += " # " + strings.Join(strings.Fields(n.Description), " ")
-			}
+			s := n.line(c)
 			if !emit(n, s) {
 				if c.op == "ls" {
 					if i == 0 {
@@ -270,4 +267,35 @@ outer:
 		data["next_cursor"] = next
 	}
 	return text(strings.Join(lines, "\n"), data), nil
+}
+
+func (n node) folder() bool {
+	return slices.Contains([]string{"directory", "service", "job", "host"}, n.Type)
+}
+
+func (n node) line(c command) string {
+	s := n.Path
+	if n.folder() {
+		s += "/"
+	}
+	if c.long {
+		fields := []string{n.Type}
+		if len(n.Actions) != 0 {
+			fields = append(fields, strings.Join(n.Actions, ","))
+		}
+		if n.Size != nil {
+			fields = append(fields, displaySize(*n.Size, strings.Contains(c.flags, "h")))
+		}
+		if n.Modified != "" {
+			fields = append(fields, n.Modified)
+		}
+		s = strings.Join(fields, " ") + " " + s
+		if n.Online {
+			s += " (online)"
+		}
+	}
+	if n.Description != "" {
+		s += " # " + strings.Join(strings.Fields(n.Description), " ")
+	}
+	return s
 }

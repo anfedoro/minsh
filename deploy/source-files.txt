@@ -186,6 +186,8 @@ client/stdio/shell/lock_unix.go
 client/stdio/shell/lock_windows.go
 client/stdio/shell/options.go
 client/stdio/shell/parse.go
+client/stdio/shell/paths.go
+client/stdio/shell/paths_test.go
 client/stdio/shell/permissions.go
 client/stdio/shell/permissions_test.go
 client/stdio/shell/platform_test.go
@@ -235,8 +237,10 @@ docs/api-key.png
 docs/guide.md
 docs/hosts.png
 docs/maintainers.md
+docs/overview.png
 docs/payment-check.gif
 docs/payment-check.mp4
+docs/playground.png
 docs/quick-start.md
 docs/service-defaults.png
 install
@@ -244,6 +248,7 @@ pyproject.toml
 src/minsh_server/__init__.py
 src/minsh_server/__main__.py
 src/minsh_server/auth/__init__.py
+src/minsh_server/auth/access.py
 src/minsh_server/auth/admin.py
 src/minsh_server/auth/owner.py
 src/minsh_server/auth/passkeys.py
@@ -251,6 +256,7 @@ src/minsh_server/auth/web/app.js
 src/minsh_server/auth/web/console.js
 src/minsh_server/auth/web/events.js
 src/minsh_server/auth/web/index.html
+src/minsh_server/auth/web/playground.js
 src/minsh_server/auth/web/style.css
 src/minsh_server/config.py
 src/minsh_server/database.py
@@ -263,6 +269,8 @@ src/minsh_server/lifecycle.py
 src/minsh_server/limits.py
 src/minsh_server/main.py
 src/minsh_server/models.py
+src/minsh_server/playground.py
+src/minsh_server/playground_access.py
 src/minsh_server/router.py
 src/minsh_server/shell_help.json
 src/minsh_server/storage.py
@@ -295,6 +303,7 @@ tests/test_lifecycle_contract.py
 tests/test_minsh_verify.py
 tests/test_mux_call_result.py
 tests/test_openwebui_export.py
+tests/test_playground.py
 tests/test_public_install.py
 tests/test_registration.py
 tests/test_release_source.py

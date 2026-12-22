@@ -7,6 +7,7 @@
   <script src="/admin/console.js"></script>
   <script defer src="/admin/events.js"></script>
   <link rel="stylesheet" href="/admin/style.css">
+  <script defer src="/admin/playground.js"></script>
   <script defer src="/admin/app.js"></script>
 </head>
 <body>
@@ -36,6 +37,9 @@
         <button data-section="keys">API &amp; Permissions</button>
         <button data-section="security">Passkeys</button>
       </details>
+      <details open><summary>Tools</summary>
+        <button data-section="playground">Playground</button>
+      </details>
       <details open><summary>System</summary>
         <button data-section="guide">Guide</button>
       </details>
@@ -57,6 +61,11 @@
     </section>
     <div id="dashboard" hidden>
       <div class="page-title"><h1 id="page-title"></h1>
+        <div id="pg-controls" hidden>
+          <span id="pg-status" role="status">Ready</span>
+          <button class="quiet" id="pg-replay" disabled>Replay</button>
+          <button class="quiet" id="pg-export" disabled>Export JSON</button>
+        </div>
         <div id="monitor-controls"><span id="updated" role="status"></span>
           <button class="quiet" id="sync">Refresh</button></div>
       </div>
@@ -74,7 +83,7 @@
             <small id="window">Last 7 days · UTC</small>
           </div>
           <div id="chart"></div>
-          <div class="legend"><span>Success</span><span>Denied</span><span>Error</span></div>
+          <div class="legend"><span>Success</span><span>Denied</span><span>Failed</span></div>
         </div>
         <div class="columns">
           <div class="panel">
@@ -131,6 +140,123 @@
             <button id="older" class="quiet">Older</button>
           </div>
         </div>
+      </section>
+      <section id="playground" hidden>
+        <div class="pg-tabs">
+          <button data-pg="chat">Chat</button><button data-pg="map">Map</button><button data-pg="log">Request log</button>
+        </div>
+        <div id="pg-space" data-view="chat">
+          <div id="pg-chat" class="pg-card pg-chat">
+            <div class="pg-head"><h2>Chat</h2>
+              <button id="pg-new" class="text" title="New chat" aria-label="New chat"><span>New chat</span></button>
+              <button id="pg-config" class="quiet" title="Model controls"><span id="pg-current">Set up model</span></button>
+              <label id="pg-reasoning" hidden>
+                <span id="pg-level"></span>
+                <select id="pg-effort" aria-label="Reasoning"></select>
+              </label>
+            </div>
+            <div id="pg-access" role="status">
+              <span id="pg-selection"></span>
+              <button id="pg-edit-access" class="text">Test access</button>
+            </div>
+            <div class="pg-messages">
+              <div id="pg-history"></div>
+              <div id="pg-question" class="pg-question" hidden></div>
+              <strong id="pg-agent" class="pg-agent">Playground agent</strong>
+              <div id="pg-steps"></div>
+              <div id="pg-answer" aria-live="polite">Choose a model and set test access before sending a prompt.</div>
+              <div id="pg-ask" hidden>
+                <strong>Approval required</strong><div id="pg-action"></div><code id="pg-review"></code>
+                <div class="pg-inline"><button id="pg-decline" class="quiet">Decline</button><button id="pg-allow">Allow once</button></div>
+              </div>
+            </div>
+            <div class="pg-composer">
+              <small id="pg-usage"></small>
+              <div class="pg-entry">
+                <div id="pg-resize" tabindex="0" role="separator" aria-controls="pg-input"
+                     aria-orientation="horizontal" aria-label="Prompt height" aria-valuenow="0"
+                     title="Drag up to expand or down to shrink. Double-click to reset."></div>
+                <textarea rows="2" id="pg-input" aria-label="Test prompt" maxlength="16384" placeholder="Ask the agent…"></textarea>
+                <button id="pg-send" title="Run prompt" aria-label="Run prompt"></button>
+              </div>
+              <small id="pg-scope"></small>
+            </div>
+          </div>
+          <div id="pg-width" class="pg-divider" role="separator" tabindex="0" aria-label="Chat width"
+               aria-orientation="vertical" aria-controls="pg-chat" aria-valuenow="40"
+               title="Drag or use left and right arrows. Double-click to reset."></div>
+          <div id="pg-map" class="pg-card pg-map">
+            <div class="pg-head"><h2>Access map <small id="pg-map-run" hidden>Last run</small></h2><label><input id="pg-trace" type="checkbox" checked> Tracing</label></div>
+            <div class="pg-canvas">
+              <div id="pg-graph">
+                <svg aria-hidden="true" id="pg-wires"></svg>
+                <div id="pg-source" class="pg-node"><strong>Playground</strong><small>Built-in agent</small></div>
+                <div id="pg-server" class="pg-node"><strong>MINSH</strong><small id="pg-via">Router</small></div>
+                <div id="pg-targets"></div>
+              </div>
+            </div>
+          </div>
+          <div id="pg-height" class="pg-divider" role="separator" tabindex="0" aria-label="Access map height"
+               aria-orientation="horizontal" aria-controls="pg-map" aria-valuenow="40"
+               title="Drag or use up and down arrows. Double-click to reset."></div>
+          <div class="pg-card pg-log">
+            <div class="pg-head">
+              <button class="text" id="pg-fold" aria-expanded="true" aria-controls="pg-body">Request log <span id="pg-count">0</span></button>
+              <small id="pg-position"></small>
+            </div>
+            <div id="pg-body">
+              <div id="pg-rows"></div>
+              <div id="pg-detail" hidden>
+                <div class="pg-inline"><strong>Request</strong><span id="pg-phase"></span></div>
+                <pre id="pg-request"></pre>
+                <div class="pg-inline"><strong>Response</strong><span id="pg-outcome"></span></div>
+                <pre id="pg-response"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+        <dialog id="pg-warning" aria-labelledby="pg-warning-title">
+          <div class="pg-head"><h2 id="pg-warning-title">No hosts selected</h2><button class="text" data-close aria-label="Cancel">✕</button></div>
+          <div class="pg-pad">
+            <div>The model can use local MINSH commands only. Files and tools on hosts are unavailable.</div>
+            <div class="pg-inline"><button id="pg-configure-access" autofocus>Configure access</button>
+              <button id="pg-continue" class="quiet">Continue without hosts</button></div>
+          </div>
+        </dialog>
+        <dialog id="pg-settings" aria-labelledby="pg-title">
+          <div class="pg-head"><h2 id="pg-title">Model controls</h2><button class="text" data-close aria-label="Close settings">✕</button></div>
+          <div class="pg-pad">
+            <div class="pg-inline"><label for="pg-base">Model API base URL</label>
+              <select id="pg-saved" aria-label="Saved addresses" hidden></select></div>
+            <div class="pg-inline">
+              <input id="pg-base" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048">
+              <button class="quiet" id="pg-add">Save address</button>
+              <button class="danger" id="pg-remove" hidden>Remove</button>
+            </div>
+            <small id="pg-address-info" role="status">Use an address reachable from the MINSH server.</small>
+            <label>LLM API key · optional<input id="pg-secret" type="password" maxlength="4096" autocomplete="off" placeholder="This run only"></label>
+            <div class="pg-inline"><label>Model<select id="pg-model"></select></label>
+              <button class="quiet" id="pg-list">Test connection</button></div>
+            <small id="pg-connection" role="status" hidden></small>
+            <p id="pg-problem" role="alert" hidden></p>
+            <label id="pg-manual" hidden>Model ID<input maxlength="512" id="pg-id" autocomplete="off"></label>
+            <small id="pg-caps" role="status" hidden></small>
+            <h3 id="pg-access-title" tabindex="-1">Test access</h3>
+            <small>These permissions apply to Playground only and reset on reload. Host restrictions always apply.</small>
+            <div id="pg-hosts" class="grants"></div>
+            <small>This model API receives the chat and current tool results. Changing the API address starts a new chat.</small>
+            <div class="pg-inline pg-actions"><button class="quiet" data-close>Cancel</button><button id="pg-apply">Apply to next run</button></div>
+          </div>
+        </dialog>
+        <dialog id="pg-download" aria-labelledby="pg-export-title">
+          <div class="pg-head"><h2 id="pg-export-title">Export run</h2><button class="text" data-close aria-label="Close export">✕</button></div>
+          <div class="pg-pad">
+            <label><input type="checkbox" id="pg-full"> Include test access, prompt, commands, results and answer</label>
+            <small id="pg-privacy">Only timing, outcomes and token counts are included.</small>
+            <pre id="pg-preview"></pre>
+            <div class="pg-inline"><button class="quiet" data-close>Cancel</button><button id="pg-save">Download JSON</button></div>
+          </div>
+        </dialog>
       </section>
       <section id="guide" class="panel" hidden>
         <h2>Connect a host</h2>

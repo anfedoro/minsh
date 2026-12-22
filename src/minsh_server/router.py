@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
@@ -116,7 +117,16 @@ def commands(line: str) -> list[tuple[str, list[list[str]]]]:
         start = end + 1
         help_flag = end_options = False
 
+    discard = "2>/dev/null"
+    skip_until = 0
+    redirected = False
     for pos, ch in enumerate(line + " "):
+        if pos < skip_until:
+            continue
+        if redirected and ch not in " \t":
+            if ch not in "|;" and not (pos > skip_until and line[pos:].rstrip(" \t") == "--json"):
+                raise CommandError("Expected end of stage after 2>/dev/null")
+            redirected = False
         if pos == len(line) and (escape or quote):
             raise CommandError("unfinished quote or escape. Check matching quotes")
         if escape:
@@ -148,6 +158,15 @@ def commands(line: str) -> list[tuple[str, list[list[str]]]]:
                 if not parts[-1] or len(parts) >= 16:
                     raise ValueError
                 parts.append([])
+        elif ch == "2" and not active and line.startswith(discard, pos):
+            if not parts[-1]:
+                raise CommandError("Expected a command before 2>/dev/null")
+            skip_until = pos + len(discard)
+            redirected = True
+        elif ch == "&" and line.startswith("&&", pos):
+            raise CommandError("use ; between independent commands. MINSH stops on the first error")
+        elif ch == ">" and line.startswith(">&1", pos):
+            raise CommandError("omit 2>&1. MINSH returns errors directly")
         elif ch in "&<>`$()":
             raise CommandError(
                 f"unquoted special character {ch!r}. Enclose literal patterns in single quotes"
@@ -195,7 +214,7 @@ def command_flags(op: list[str]) -> tuple[str, list[str]]:
     return flags, op[pos:]
 
 
-def route(line: str, event=None, mount=None) -> str:
+def route(line: str, event=None, mount=None, *, target_path=None) -> str:
     pipeline = stages(line)
     if help_topic(pipeline):
         if event is not None:
@@ -259,8 +278,24 @@ def route(line: str, event=None, mount=None) -> str:
         or any(p in (".", "..") for p in parts)
     ):
         raise ValueError
-    if mount is not None and len(parts) > 2:
-        mount.append(parts[2])
+    paths = [parts]
+    if op[0] in ("ls", "cat"):
+        if any(c in parts[1] for c in "*?["):
+            raise CommandError("Use one named host")
+        for arg in args[1:]:
+            if arg.startswith("-"):
+                break
+            extra = arg.rstrip("/").split("/")
+            if (not arg.startswith("/") or "//" in arg or "\\" in arg
+                    or any(p in (".", "..") for p in extra)
+                    or len(extra) < 2 or extra[1] != parts[1]):
+                raise CommandError("use absolute paths on one named host")
+            paths.append(extra)
+    if mount is not None:
+        # A host-wide listing or mount glob also needs the held-service filter.
+        mount.extend(dict.fromkeys(p[2] if len(p) > 2 else "" for p in paths))
+    if target_path is not None:
+        target_path.extend("/".join(p[2:]) for p in paths)
     return parts[1]
 
 
@@ -497,19 +532,20 @@ class Router:
                     self.journal.connection(tunnel.connector_id, "disconnected")
             channel.retire()
 
-    async def invoke(self, command, confirm=None, *, public=False):
+    async def invoke(self, command, confirm=None, *, public=False, run=None):
+        single = partial(self._single, run=run) if run else self._single
         original = command
         command, as_json = output_mode(command) if public else (command, False)
         display = (original, as_json) if public else None
         if ";" not in command:
-            return await self._single(command, confirm, display)
+            return await single(command, confirm, display)
         try:
             parsed = commands(command)
         except ValueError:
             # Keep malformed requests in the regular error journal.
-            return await self._single(command, confirm, display)
+            return await single(command, confirm, display)
         if len(parsed) == 1:
-            return await self._single(parsed[0][0], confirm, display)
+            return await single(parsed[0][0], confirm, display)
 
         # Each operation gets fresh grant checks, its own request ID and audit
         # event. A one-shot approval cannot cover or replay a sequence.
@@ -517,13 +553,13 @@ class Router:
             try:
                 route(line)
             except ValueError:
-                return await self._single(line, None)
+                return await single(line, None)
         blocks, items = [], []
         deadline = monotonic() + (self.settings.request_execution_timeout_seconds or 130)
         for index, (line, _) in enumerate(parsed, 1):
             try:
                 async with asyncio.timeout(deadline - monotonic()):
-                    result = await self._single(line, None, sequence=True)
+                    result = await single(line, None, sequence=True)
             except TimeoutError:
                 result = fail("Sequence timed out. Check the last operation before retrying.")
             if result.isError:
@@ -539,17 +575,21 @@ class Router:
                 break
         return public_result(combined, as_json) if public else combined
 
-    async def _single(self, command, confirm, display=None, *, sequence=False):
+    async def _single(self, command, confirm, display=None, *, sequence=False, run=None):
         started = monotonic()
         token = secrets.token_hex(16)
         category = "internal_error"
-        principal = current_principal()
+        principal = run.principal if run else current_principal()
         event = {"id": sha256(token.encode()).hexdigest()[:32], "key": principal.key_id,
                  "action": "minsh", "sent": False, "returned": False}
         context = {}
         result = None
+        if run:
+            run.begin(display[0] if display else command)
         try:
-            result, category = await self._invoke(command, token, event, context, confirm)
+            result, category = await self._invoke(command, token, event, context, confirm, run=run)
+            if run:
+                result, category = run.diagnose(event, result, category, context)
             if display:
                 result = public_result(result, display[1])
                 if category == "success" and result.isError:
@@ -560,7 +600,9 @@ class Router:
             raise
         finally:
             duration = round((monotonic() - started) * 1000, 3)
-            if self.journal:
+            if run:
+                run.finish(event, category, duration, result, sequence)
+            elif self.journal:
                 outcome = category if category in ("success", "denied") else "error"
                 event.update(reason=category, outcome=outcome, duration=duration)
                 # A sequence can span grants. Only retain the individual operation
@@ -593,22 +635,27 @@ class Router:
                 self.journal.gaps = True
             LOGGER.warning("Host count unavailable")
 
-    async def _invoke(self, command, token: str, event, context, confirm=None) -> tuple[CallToolResult, str]:
-        principal = current_principal()
-        if not principal.key_id:
+    async def _invoke(self, command, token: str, event, context, confirm=None, *, run=None) -> tuple[CallToolResult, str]:
+        principal = run.principal if run else current_principal()
+        routes_for = run.routes if run else self.keys.routes
+        journal = None if run else self.journal
+        if not principal.key_id and not run:
             return fail(), "denied"
         try:
             mount = []
-            host = route(command, event, mount)
+            host = route(command, event, mount, target_path=context.setdefault("target", []) if run else None)
         except CommandError as exc:
             return fail(str(exc)), "invalid_command"
         except ValueError:
             return fail(
                 "Invalid command or host path. Run help or ls / for absolute paths"
             ), "invalid_command"
-        if self.journal:
-            self.journal.publish(principal.id, event, "received")
-        routes = await self.keys.routes(principal)
+        if run:
+            context["alias"] = host
+            run.route(event, host)
+        elif journal:
+            journal.publish(principal.id, event, "received")
+        routes = await routes_for(principal)
         if host == "/":
             pipeline = stages(command)
             topic = help_topic(pipeline)
@@ -662,21 +709,22 @@ class Router:
         # been dispatched yet. Reload the grant even when the refresh failed.
         if row and mount:
             connector = row["connector_id"]
-            gate = self.holds.get((connector, mount[0]))
-            if gate:
+            gates = [gate for name in mount if (gate := self.holds.get((connector, name)))]
+            if gates:
                 try:
                     async with asyncio.timeout(min(45, self.settings.request_execution_timeout_seconds or 45)):
-                        await gate.wait()
+                        for gate in gates:
+                            await gate.wait()
                 except TimeoutError:
                     return fail("Service refresh in progress"), "busy"
-                row = (await self.keys.routes(principal)).get(host)
+                row = (await routes_for(principal)).get(host)
                 if row and row["connector_id"] != connector:
                     return fail(), "denied"
         if row is None:
             event["host"] = await self._metric(self.keys.count_denied(principal, host))
             return fail(), "denied"
         event["host"] = row["connector_id"]
-        if self.journal and row.get("grant_id"):
+        if journal and row.get("grant_id"):
             context["scope"] = Scope(principal.id, principal.key_id, event["host"], row["grant_id"])
         channel = self.current(row)
         if not channel:
@@ -742,7 +790,7 @@ class Router:
                 self.settings.request_execution_timeout_seconds or 130
             ):
                 async with channel.sending:
-                    if (await self.keys.routes(principal)).get(
+                    if (await routes_for(principal)).get(
                         host
                     ) != row or self.current(row) is not channel:
                         outcome = "denied"
@@ -751,13 +799,14 @@ class Router:
                     held = set(self.recovery.get(connector, {}))
                     held.update(name for owner, name in self.holds if owner == connector)
                     if held:
-                        if mount and mount[0] in held:
+                        if held.intersection(mount):
                             return fail("Service refresh or recovery required"), "busy"
                         # Host-wide walks must also omit held services. An older
                         # client cannot enforce this restriction on indirect reads.
                         supported = {r["path"] for r in (channel.inventory or {}).get("resources", [])
                                      if r.get("rediscover")}
-                        if not held <= supported and not mount:
+                        wide = any(not name or any(c in name for c in "*?[") for name in mount)
+                        if not held <= supported and wide:
                             return fail("Service recovery required"), "busy"
                         frame["held"] = sorted(held)
                         cached = None
@@ -775,15 +824,17 @@ class Router:
                         }
                     )
                 event["sent"] = True
-                if self.journal:
-                    self.journal.publish(principal.id, event, "sent")
+                if run:
+                    run.sent(event)
+                if journal:
+                    journal.publish(principal.id, event, "sent")
                 if prompt is not None:
                     await asyncio.wait((future, prompt), return_when=asyncio.FIRST_COMPLETED)
                     if not future.done():
-                        if self.journal:
-                            self.journal.publish(principal.id, event, "asking")
+                        if journal:
+                            journal.publish(principal.id, event, "asking")
                         event["approval"] = await self._confirm(
-                            channel, principal, row, host, caller, token, prompt.result(), future, confirm
+                            channel, principal, row, host, caller, token, prompt.result(), future, confirm, routes_for=routes_for
                         )
                 reply = await future
                 if reply is None:
@@ -803,7 +854,7 @@ class Router:
                                     and target == "/" + host + "/" + item["path"]):
                                 event["tool"] = item["path"].split("/")[-1]
                                 break
-                if (await self.keys.routes(principal)).get(host) != row or self.current(
+                if (await routes_for(principal)).get(host) != row or self.current(
                     row
                 ) is not channel:
                     outcome = "denied"
@@ -841,7 +892,7 @@ class Router:
             if service:
                 await self._metric(self.keys.count_service(row["connector_id"], service, outcome))
 
-    async def _confirm(self, channel, principal, row, host, caller, token, msg, future, confirm):
+    async def _confirm(self, channel, principal, row, host, caller, token, msg, future, confirm, *, routes_for=None):
         """Relay one decision to the host that still owns the validated call.
 
         Keep the socket free while the app asks the user. An owner can revoke
@@ -872,7 +923,7 @@ class Router:
             else:
                 reason = "timeout"
             async with channel.sending:
-                if (await self.keys.routes(principal)).get(host) != row or self.current(row) is not channel:
+                if (await (routes_for or self.keys.routes)(principal)).get(host) != row or self.current(row) is not channel:
                     granted, reason = False, "access_changed"
                 if not future.done() and self.current(row) is channel:
                     await channel.socket.send_json({

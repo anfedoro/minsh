@@ -722,6 +722,10 @@ mcp.run(transport="stdio")
                 for line in [
                     "ls /",
                     "ls -la /",
+                    "ls -la /demo.host/mail.mcp/ /demo.host/workspace/ 2>/dev/null",
+                    "cat /demo.host/workspace/sam*.txt /demo.host/workspace/sample.txt",
+                    "cat /demo.host/workspace/sam*.txt 2>/dev/null | wc -l",
+                    "cat /demo.host/workspace/.env 2>/dev/null",
                     "tree /",
                     "cat /AGENTS.md",
                     "help intro",
@@ -757,7 +761,7 @@ mcp.run(transport="stdio")
                     request = line + " --json" if want_json else line
                     direct = await local.call_tool("minsh", {"command": request})
                     remote = await run(request)
-                    assert direct.isError == remote.isError == line.endswith(".env")
+                    assert direct.isError == remote.isError == line.removesuffix(" 2>/dev/null").endswith(".env")
                     if want_json and remote.content[0].type == "text":
                         for answer in (direct, remote):
                             assert json.loads(answer.content[0].text) == answer.structuredContent
@@ -838,7 +842,7 @@ mcp.run(transport="stdio")
                         "cat /demo.host/workspace/scan.pdf --pages 3 --format image",
                         "outside 1..2",
                     ),
-                    ("ls -la /demo.host/mail.mcp/ /demo.host/workspace/", "one path"),
+                    ("ls -la /demo.host/mail.mcp/ /other.host/workspace/", "one named host"),
                     ("/demo.host/mail.mcp/bin/read_mail --stats true", "--help"),
                     ("cat /demo.host/workspace/scan.pdf --format image", "page_count"),
                     ("find /demo.host/workspace --maxdepth 3", "--depth"),

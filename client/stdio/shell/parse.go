@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -27,6 +26,7 @@ type object = map[string]any
 type command struct {
 	op, target               string
 	parts, args              []string
+	paths                    []pathOperand
 	input                    object
 	filters                  []filter
 	regex                    bool
@@ -37,14 +37,30 @@ type command struct {
 	background, hidden, long bool
 }
 
+// Only path operands of ls and cat consume glob metadata. All commands
+// receive the original literal values, including quoted metacharacters.
+type pipelineTokens struct {
+	stages   [][]string
+	patterns map[[2]int]string
+}
+
 // Tokenize only the MINSH grammar. Quoted data never becomes syntax again.
-func lex(line string) ([][][]string, error) {
+func lex(line string) ([]pipelineTokens, error) {
 	if len(line) > 65536 || !utf8.ValidString(line) || strings.ContainsAny(line, "\x00\r\n") {
 		return nil, syntax
 	}
-	var commands [][][]string
+	var commands []pipelineTokens
+	var patterns map[[2]int]string
 	stages := [][]string{nil}
-	var word strings.Builder
+	var word, pattern strings.Builder
+	var glob, redirected bool
+	literal := func(r rune) {
+		word.WriteRune(r)
+		if strings.ContainsRune("*?[]-^", r) {
+			pattern.WriteByte('\\')
+		}
+		pattern.WriteRune(r)
+	}
 	var quote rune
 	escaped, active, quoted := false, false, false
 	help, endOptions := false, false
@@ -56,6 +72,14 @@ func lex(line string) ([][][]string, error) {
 				help = help || arg == "--help"
 				endOptions = arg == "--"
 			}
+			if glob {
+				if patterns == nil {
+					patterns = make(map[[2]int]string)
+				}
+				patterns[[2]int{i, len(stages[i])}] = pattern.String()
+			}
+			pattern.Reset()
+			glob = false
 			stages[i] = append(stages[i], arg)
 			quoted = false
 			word.Reset()
@@ -77,15 +101,30 @@ func lex(line string) ([][][]string, error) {
 				stages[0] = append(stages[0], last)
 			}
 		}
-		commands = append(commands, stages)
+		commands = append(commands, pipelineTokens{stages, patterns})
+		patterns = nil
 		stages = [][]string{nil}
 		help, endOptions = false, false
 		return nil
 	}
-	for _, r := range line {
+	const discard = "2>/dev/null"
+	skip := 0
+	for pos, r := range line {
+		if pos < skip {
+			continue
+		}
+		if redirected {
+			if r == ' ' || r == '\t' {
+				continue
+			}
+			if r != ';' && r != '|' && !(pos > skip && strings.TrimRight(line[pos:], " \t") == "--json") {
+				return nil, syntax
+			}
+			redirected = false
+		}
 		switch {
 		case escaped:
-			word.WriteRune(r)
+			literal(r)
 			escaped = false
 		case r == '\\' && quote != '\'':
 			quoted = true
@@ -95,7 +134,7 @@ func lex(line string) ([][][]string, error) {
 			if quote == r {
 				quote = 0
 			} else {
-				word.WriteRune(r)
+				literal(r)
 			}
 		case r == '\'' || r == '"':
 			quoted = true
@@ -103,6 +142,13 @@ func lex(line string) ([][][]string, error) {
 			active = true
 		case r == ' ' || r == '\t':
 			flush()
+		case r == '2' && !active && strings.HasPrefix(line[pos:], discard):
+			// Compatibility only. No stream is redirected and errors are retained.
+			skip = pos + len(discard)
+			if len(stages[len(stages)-1]) == 0 {
+				return nil, syntax
+			}
+			redirected = true
 		case r == '|':
 			flush()
 			if len(stages) >= 16 || len(stages[len(stages)-1]) == 0 {
@@ -114,12 +160,18 @@ func lex(line string) ([][][]string, error) {
 			if err := finish(); err != nil {
 				return nil, err
 			}
+		case r == '&' && strings.HasPrefix(line[pos:], "&&"):
+			return nil, errors.New("use ; between independent commands. MINSH stops on the first error")
+		case r == '>' && strings.HasPrefix(line[pos:], ">&1"):
+			return nil, errors.New("omit 2>&1. MINSH returns errors directly")
 		case strings.ContainsRune("&<>`$()", r):
 			return nil, fmt.Errorf("unquoted special character '%c'. Enclose literal patterns in single quotes", r)
 		case unicode.IsControl(r):
 			return nil, syntax
 		default:
 			active = true
+			glob = glob || strings.ContainsRune("*?[", r)
+			pattern.WriteRune(r)
 			word.WriteRune(r)
 		}
 	}
@@ -146,7 +198,8 @@ func parse(line string) (command, error) {
 	return parseStages(commands[0])
 }
 
-func parseStages(stages [][]string) (command, error) {
+func parseStages(tokens pipelineTokens) (command, error) {
+	stages := tokens.stages
 	var c command
 	topic, err := helpTopic(stages)
 	if err != nil {
@@ -186,28 +239,20 @@ func parseStages(stages [][]string) (command, error) {
 			return c, err
 		}
 	}
-	if len(a) == 0 || len(a[0]) > 4096 || !strings.HasPrefix(a[0], "/") || strings.Contains(a[0], "\\") || strings.Contains(a[0], "//") {
+	if len(a) == 0 {
 		return c, syntax
 	}
-	c.target = strings.TrimSuffix(a[0], "/")
-	if c.target == "" {
-		c.target = "/"
-	}
-	if path.Clean(c.target) != c.target {
-		return c, syntax
-	}
-	if c.target != "/" {
-		c.parts = strings.Split(c.target[1:], "/")
-		if len(c.parts) > 128 {
-			return c, limit
-		}
-		for _, s := range c.parts {
-			if !component(s) {
-				return c, syntax
-			}
-		}
+	if err := c.setPath(a[0]); err != nil {
+		return c, err
 	}
 	c.args = a[1:]
+	if c.op == "ls" || c.op == "cat" || c.op == "tree" && strings.Contains(c.flags, "R") {
+		stage := len(tokens.stages) - len(stages)
+		first := len(stages[0]) - len(a)
+		if err := c.pathArguments(a, tokens.patterns, stage, first); err != nil {
+			return c, err
+		}
+	}
 	if c.input != nil && (len(c.args) != 0 || c.long || c.hidden || c.reader != nil || c.each != nil) {
 		return c, syntax
 	}

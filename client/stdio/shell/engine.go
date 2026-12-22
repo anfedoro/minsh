@@ -129,6 +129,9 @@ func (e *Engine) current() bool {
 type operation = func(context.Context) (*result, error)
 
 func (e *Engine) prepare(ctx context.Context, who string, c command) (operation, error) {
+	if len(c.paths) > 0 {
+		return func(ctx context.Context) (*result, error) { return e.readPaths(ctx, who, c) }, nil
+	}
 	if c.op == "echo" {
 		return func(context.Context) (*result, error) { return text(c.target, nil), nil }, nil
 	}
@@ -447,7 +450,7 @@ func (e *Engine) MetadataTag(line string, r *result) string {
 		return ""
 	}
 	c, err := parse(line)
-	if err != nil || c.background || len(c.filters) != 0 || len(c.parts) == 0 {
+	if err != nil || len(c.paths) > 0 || c.background || len(c.filters) != 0 || len(c.parts) == 0 {
 		return ""
 	}
 	metadata := len(c.parts) == 1 && c.op == "ls" || len(c.parts) == 2 && c.parts[1] == "AGENTS.md" && c.op == "cat"

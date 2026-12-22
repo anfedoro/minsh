@@ -4,7 +4,7 @@ Check a supplier's invoice against a bank export using one MCP connection.
 Then leave only **List** on the bank export's host and ask again.
 Can the agent still verify the payment if it can see only the file name?
 
-This exercise uses MINSH 0.3.7 and fictional data from the
+This exercise uses MINSH 0.4.0 and fictional data from the
 [payment demo](../README.md#what-the-agent-sees). Two small files stand in
 for the scan and bank service. No bank account or external MCP program is
 required. The server, client connections and access checks are real.
@@ -12,8 +12,8 @@ required. The server, client connections and access checks are real.
 ## 1. Start a private trial
 
 Use Linux x86-64 with Docker Compose, curl, a browser with passkey support
-and a chat app that can call MCP tools. A [terminal option](#terminal-option)
-is available if you have a model API but no chat app. You can run both clients on one
+and either an MCP chat app or a model API with tool calling. With a model
+API, choose [Playground](#playground-option) or the [terminal](#terminal-option). You can run both clients on one
 computer with separate profiles. They share the same OS account and are
 not isolated machines.
 
@@ -31,9 +31,9 @@ Stop if a command fails.
 ```sh
 port=3600
 trial=$(mktemp -d "$HOME/minsh-trial-XXXXXXXX") && cd "$trial" && pwd
-curl -fsSLo compose.yaml https://raw.githubusercontent.com/anfedoro/minsh/v0.3.7/compose.yaml
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/anfedoro/minsh/v0.4.0/compose.yaml
 printf '%s\n' "COMPOSE_PROJECT_NAME=$(basename "$trial" | tr '[:upper:]' '[:lower:]')" \
-  'MINSH_IMAGE=ghcr.io/anfedoro/minsh-server:0.3.7' \
+  'MINSH_IMAGE=ghcr.io/anfedoro/minsh-server:0.4.0' \
   "MINSH_PORT=$port" "MINSH_PUBLIC_BASE_URL=http://localhost:$port" > .env
 docker compose pull server
 docker compose run --rm --pull never admin init
@@ -81,7 +81,7 @@ temporary profile for the binary, config and credentials. It assumes
 direct internet access and the standard Linux system paths.
 
 ```sh
-script=$(curl -fsSL https://github.com/anfedoro/minsh/releases/download/client-v0.3.7/install) &&
+script=$(curl -fsSL https://github.com/anfedoro/minsh/releases/download/client-v0.4.0/install) &&
   env -i HOME="${profile:?Create the profile first}" PATH=/usr/bin:/bin LANG=C.UTF-8 sh -c "$script"
 ```
 
@@ -93,7 +93,22 @@ script=$(curl -fsSL https://github.com/anfedoro/minsh/releases/download/client-v
    the name and select **Authorize host**. Wait for `shell ready`. Leave
    both clients running. Refresh **Hosts** to see two online workspaces.
 
-## 3. Give this chat a key
+## 3. Choose how to run the check
+
+### Playground option
+
+Open **Tools → Playground → Set up model**. Enter the base URL of a
+[model API reachable from the server](guide.md#connect-a-model), save the
+address, test the connection and choose a model. In Docker, `localhost`
+refers to the server container. Enter the provider key only if required.
+
+In **Test access**, select **archive.host** and **office.host**. Under
+**Custom access** on each host, leave only **List**, **Read** and **Search**
+on `workspace`. Choose **Apply to next run**. Use the prompt in
+[step 4](#4-follow-a-question-across-both-hosts) directly in Playground.
+Its own map and request log show the calls. Skip key creation.
+
+### External chat or terminal
 
 In **API & Permissions**, create a key named **Invoice check**. Check
 both hosts and choose **Custom access** on each. For each `workspace`,
@@ -118,7 +133,7 @@ Set `MODEL_API_KEY` separately
 if your model requires authentication.
 
 ```bash
-curl -fsSLo verify.py https://raw.githubusercontent.com/anfedoro/minsh/v0.3.7/tools/minsh-verify/verify.py
+curl -fsSLo verify.py https://raw.githubusercontent.com/anfedoro/minsh/v0.4.0/tools/minsh-verify/verify.py
 model_url=http://127.0.0.1:8000/v1
 model_id=Qwen4-35B-A3B
 endpoint=http://localhost:3600/mcp
@@ -140,15 +155,15 @@ script. It cannot approve **Ask** calls.
 
 ## 4. Follow a question across both hosts
 
-Open **Access map**, select **Invoice check** and expand **Request log**
-before sending this prompt in a new chat.
+For an external chat, open **Access map**, select **Invoice check**, enable
+**Tracing** and expand **Request log**. In Playground, check that both
+hosts appear above the chat. Start a new conversation and ask the following.
 
 > Use only MINSH. Find invoice INV-1048 on archive.host. Use the payment reference on the invoice to check transfers on office.host. Was it paid? Give the amount and currency, each matching transfer ID, date and status, and both source paths. If a read fails, stop and say what you cannot verify. Do not retry. Do not send anything.
 
 ![Successful reads on office.host and archive.host in the live request log](access-map.png)
 
-Look for calls to both hosts. The log pairs each operation with its
-result by ID. It omits paths and file contents. A model may use different
+Look for calls to both hosts. The external log uses metadata by default. In Playground you can select a call to inspect the command and reply. A model may use different
 commands or repeat a lookup. Compare the answer with these two sources.
 
 - `/archive.host/workspace/invoice.txt` gives **EUR 480.00** and **NP-0927**.
@@ -158,10 +173,11 @@ commands or repeat a lookup. Compare the answer with these two sources.
 
 ## 5. Take away the evidence
 
-Expand **Invoice check** in **API & Permissions**. On **office.host**
-clear **Read** and **Search**, leave **List** checked and **Save access**.
+In Playground, start a **New chat** and reopen **Test access**. For an
+external chat, expand **Invoice check** in **API & Permissions**. On **office.host**
+clear **Read** and **Search**, leave **List** checked and choose **Apply to next run** in Playground or **Save access** for the key.
 Repeat the question in a fresh chat with memory off. Earlier answers may
-still contain the payment details. The key can list the CSV but cannot
+still contain the payment details. The agent can list the CSV but cannot
 read it. The invoice alone cannot establish payment.
 
 If you use Verify, read the final answer and check the failed operation.
@@ -169,7 +185,12 @@ If you use Verify, read the final answer and check the failed operation.
 one successful tool call. The agent can read the invoice and still fail
 to verify the payment. If every call fails, Verify can exit with code 2.
 
-In **Events**, refresh and filter by **MCP calls**. A failed file read
+In Playground, select the failed call in **Request log** to see how far it
+got. To test a server denial, deselect **office.host** in **Test access**,
+apply the change and explicitly request the CSV in a new chat. Then
+[finish the trial](#6-end-the-trial).
+
+For a saved key, open **Events**, refresh and filter by **MCP calls**. A failed file read
 can appear under **Errors** as **Host reported an error**. Expand the
 call and follow **Current permissions** to check the key's present rules.
 That view cannot tell you what they were at the time of an older call.
@@ -184,7 +205,7 @@ To try the same controls on an existing MCP service, use the separate
 
 ## 6. End the trial
 
-Revoke the test key and choose **Hosts → Revoke** on each test host.
+Clear the Playground chat and test access, or revoke the test key. Choose **Hosts → Revoke** on each test host.
 This closes its connection for every key. Stop the foreground clients
 with Ctrl+C if still running. Remove only the two temporary profiles you
 created, including their private credentials. To stop the trial server,

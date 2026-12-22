@@ -15,9 +15,11 @@ from minsh_server import __version__
 from minsh_server.diagnostics import Scope
 from minsh_server.events import mount_events
 from minsh_server.limits import EnrollmentRateLimiter
+from minsh_server.playground import Playground
 from minsh_server.router import console_inventory
 from minsh_server.storage import _digest, _now
 
+from .access import encode_rules, parse_access, provider_grants
 from .owner import OwnerStore, one, rows
 from .passkeys import Passkeys
 
@@ -30,7 +32,7 @@ HEADERS = {
 }
 
 
-async def payload(request, origin):
+async def payload(request, origin, limit=65536):
     # A custom header and exact Origin are mandatory, including for sign-in.
     if (
         request.headers.get("origin") != origin
@@ -40,7 +42,7 @@ async def payload(request, origin):
         raise HTTPException(403, "Use the configured MINSH origin.")
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > 65536:
+        if len(body) + len(chunk) > limit:
             raise HTTPException(413, "Request too large.")
         body.extend(chunk)
     try:
@@ -64,53 +66,6 @@ def label(data):
     if not value:
         raise HTTPException(400, "Enter a name.")
     return value
-
-
-def encode_rules(rules):
-    """Keep grants for discovered tools distinct from manually listed tools."""
-    if not isinstance(rules, dict) or len(rules) > 256:
-        raise HTTPException(400, "Invalid access rules.")
-    canonical = {}
-    for path, mode in rules.items():
-        parts = path.split("/")
-        if (
-            not path.isprintable() or len(path.encode()) > 1024
-            or "\\" in path or ":" in path
-            or any(p in ("", ".", "..") for p in parts)
-            or not isinstance(mode, str)
-        ):
-            raise HTTPException(400, "Invalid resource path.")
-        if mode in ("x", "ask", "auto-x", "auto-ask", "auto-safe", "auto-unsafe"):
-            if len(parts) != 3 or not parts[0].endswith(".mcp") or parts[1] != "bin":
-                raise HTTPException(400, "Select a specific MCP tool.")
-            canonical[path] = mode
-            continue
-        elif len(mode) != len(set(mode)) or not set(mode) <= set("lrsip"):
-            raise HTTPException(400, "Invalid permissions.")
-        canonical[path] = "".join(bit for bit in "lrsip" if bit in mode)
-    return json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-
-
-def provider_grants(data, authorized, existing, router):
-    """Only a live, reviewed identity may add trust. Offline revocation is valid."""
-    previous = {row["connector_id"]: json.loads(row["trusted_mcp"]) for row in existing}
-    selections = data.get("trusted_mcp", {})
-    if not isinstance(selections, dict) or not selections.keys() <= authorized.keys():
-        raise HTTPException(400, "Invalid MCP service selection.")
-    result = {}
-    for host in authorized:
-        old = previous.get(host, {})
-        pins = selections.get(host, old)
-        if not isinstance(pins, dict) or len(pins) > 512:
-            raise HTTPException(400, "Invalid MCP service selection.")
-        if pins != old:
-            channel = router.current(authorized[host]) if router else None
-            live = channel.providers() if channel else {}
-            for name, pin in pins.items():
-                if not isinstance(pin, str) or not pin or (old.get(name) != pin and live.get(name) != pin):
-                    raise HTTPException(400, "Refresh and review the current MCP service before trusting it.")
-        result[host] = json.dumps(pins, sort_keys=True, separators=(",", ":"))
-    return result
 
 
 def service_info(channel, name):
@@ -264,11 +219,18 @@ def restored_rules(channel, name, grant):
 def mount_admin(
     app: FastAPI, owners: OwnerStore, devices, keys, waiter, limiter, invalidate, router=None
 ):
+    playground = Playground(owners, router, HEADERS) if router else None
     ceremonies = Passkeys(owners)
     login_limit = EnrollmentRateLimiter()
     assets = Path(__file__).with_name("web")
     if router and router.journal:
         mount_events(app, router.journal, HEADERS)
+
+    @app.get("/admin/playground.js", include_in_schema=False)
+    async def playground_script():
+        return Response(
+            (assets / "playground.js").read_text(), media_type="text/javascript", headers=HEADERS
+        )
 
     @app.get("/admin/events.js", include_in_schema=False)
     async def events_script():
@@ -385,6 +347,8 @@ def mount_admin(
             return JSONResponse(
                 {
                     "mode": "admin",
+                    "playground": await playground.addresses(db, principal) if playground else [],
+                    "playgroundOwner": _digest("playground:" + principal),
                     "history": list(map(dict, history)),
                     "endpoint": owners.origin + "/mcp",
                     "version": __version__,
@@ -431,8 +395,13 @@ def mount_admin(
 
     @app.post("/admin/{action}", include_in_schema=False)
     async def change(action: str, request: Request):
-        data = await payload(request, owners.origin)
+        if action == "playground-run" and playground:
+            data = await payload(request, owners.origin, Playground.conversation_limit)
+        else:
+            data = await payload(request, owners.origin)
         cookie = request.cookies.get(owners.cookie, "")
+        if action.startswith("playground-") and playground:
+            return await playground.handle(action, cookie, data)
         link = field(data, "link")
         target = field(data, "id")
         if action == "begin":
@@ -566,31 +535,7 @@ def mount_admin(
                 output = {"agent_name": name}
                 events.append((action, ""))
             elif action in ("create-key", "grant-hosts"):
-                selected = data.get("hosts", [])
-                if not isinstance(selected, list) or not all(
-                    isinstance(item, str) for item in selected
-                ):
-                    raise HTTPException(400, "Invalid host selection.")
-                limits = data.get("rules", {})
-                if not isinstance(limits, dict) or not set(limits) <= set(selected):
-                    raise HTTPException(400, "Invalid rule assignment.")
-                limits = {host: encode_rules(value) for host, value in limits.items()}
-                # Only an explicit selection can replace a restricted grant with NULL.
-                full = data.get("full_access", [])
-                if (
-                    not isinstance(full, list)
-                    or not all(isinstance(host, str) for host in full)
-                    or len(set(full)) != len(full)
-                    or not set(full) <= set(selected) - set(limits)
-                    or ("full_access" in data and "rules" not in data)
-                ):
-                    raise HTTPException(400, "Invalid full access selection.")
-                limits.update(dict.fromkeys(full))
-                trusted = data.get("trusted_hosts", [])
-                if (not isinstance(trusted, list)
-                        or not all(isinstance(h, str) for h in trusted)
-                        or not set(trusted) <= set(selected)):
-                    raise HTTPException(400, "Invalid confirmation settings.")
+                selected, limits, trusted = parse_access(data)
                 if action == "create-key":
                     key, raw = await keys.create_in(db, principal, label(data), field(data, "agent_name", 80))
                     target = key.key_id

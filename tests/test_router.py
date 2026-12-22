@@ -240,6 +240,7 @@ def test_output_projection_preserves_cache_and_continuation():
 
 def test_output_mode_respects_quotes_and_pipelines():
     assert router.output_mode("cat /x --help --json") == ("cat /x --help", True)
+    assert router.output_mode("ls / 2>/dev/null --json") == ("ls / 2>/dev/null", True)
     assert router.output_mode("ls / --json ") == ("ls /", True)
     assert router.output_mode("cat /x | head -1 --json") == ("cat /x | head -1", True)
     for line in ["cat /x | --json", "grep /x '--json'", r"grep /x word\ --json", "ls /"]:
@@ -364,7 +365,11 @@ async def test_agent_sequence(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_service_hold_waits_outside_slots_and_reloads_grant(monkeypatch):
+@pytest.mark.parametrize("command", [
+    """echo '{}' | /dev.host/one.mcp/bin/read""",
+    "ls /dev.host/two.mcp /dev.host/one.mcp 2>/dev/null",
+])
+async def test_service_hold_waits_outside_slots_and_reloads_grant(monkeypatch, command):
     keys = Grants()
     monkeypatch.setattr(router, "current_principal", lambda: SimpleNamespace(key_id="one"))
     rows = await keys.routes(None)
@@ -380,7 +385,6 @@ async def test_service_hold_waits_outside_slots_and_reloads_grant(monkeypatch):
     channel = gateway.channels["link"] = router.Channel(socket, 1, permissions=2)
     scope = ("device", "one.mcp")
     gate = gateway.holds[scope] = asyncio.Event()
-    command = """echo '{}' | /dev.host/one.mcp/bin/read"""
     waiting = asyncio.create_task(gateway.invoke(command))
     await asyncio.wait_for(observed.wait(), 2)
     assert not waiting.done() and not channel.pending and socket.sent.empty()

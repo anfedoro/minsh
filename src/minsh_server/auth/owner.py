@@ -63,6 +63,8 @@ class OwnerStore:
                 label TEXT NOT NULL, created TEXT NOT NULL)""")
             await db.execute("""CREATE TABLE IF NOT EXISTS admin_sessions (
                 digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)""")
+            await db.execute("""CREATE TABLE IF NOT EXISTS minsh_playground_endpoints (
+                principal TEXT NOT NULL, base TEXT NOT NULL, PRIMARY KEY(principal, base))""")
             await db.execute("""CREATE TABLE IF NOT EXISTS tunnel_closures (
                 tunnel_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)""")
             if await one(db, "SELECT 1 FROM minsh_owner"):

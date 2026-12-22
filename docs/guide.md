@@ -1,8 +1,8 @@
 # MINSH user guide
 
-[Quick start](quick-start.md) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
+[Quick start](quick-start.md) · [Playground](#playground) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers MINSH **0.3.7**. When upgrading, start with the server.
+This guide covers **MINSH 0.4.0**. Upgrade the server first.
 Older clients can reconnect while you update each host in **Hosts**.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
@@ -55,7 +55,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.3.7/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.4.0/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -280,7 +280,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.3.7 server distribution includes a separate offline installer
+The 0.4.0 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -766,9 +766,139 @@ each provider, lists its tools and verifies the allowed input schemas.
 It never calls a tool. Provider startup can have side effects, so use
 this option only with trusted commands that support a second instance.
 
+## Playground
+
+Open **Tools → Playground** in
+the owner console to try a prompt with the built-in agent. No MINSH API key,
+external chat application or new client enrollment is required.
+
+![Playground on two example hosts, with the bank export selected on the access map and in the request log](playground.png)
+
+### Continue or clear a chat
+
+Follow-up messages include earlier questions and final answers from this chat.
+Each message gets a fresh tool run. Tool traces, internal reasoning, approvals
+and interrupted attempts stay out of subsequent prompts. Earlier answers may
+still contain private information from tools.
+
+The browser remembers the last model, saved API address and reasoning level.
+The current tab keeps completed turns across page reloads and server restarts.
+Test access stays in memory. After a reload, **Test access reset** appears
+above the chat. Select the hosts again and re-enter a temporary API key if
+needed. The request log and map show the latest run and reset on reload.
+
+Choose **New chat** beside **Chat** to clear the conversation and current
+trace while keeping your settings. Applying another API address starts a
+new chat. Switching models at the same address keeps the conversation.
+Signing out clears the chat in this tab. The server does not store a chat
+archive.
+
+### Connect a model
+
+The **MINSH server** connects to an OpenAI-compatible Chat Completions API
+with function calling. The address list starts empty. Only the owner can
+manage it in **Model controls**. Addresses are stored in the MINSH database.
+Changes take effect immediately without restarting the server.
+
+With Docker, loopback points inside the container. Use a reachable service
+name on a shared network or a trusted host address. Only configure providers you
+trust with the prompt and selected tool results. Use HTTPS across networks.
+MINSH sends requests directly and follows no redirects.
+
+1. Choose **Set up model** or click the current model in **Chat**.
+2. Enter the **Model API base URL** or select it from **Saved**. Keep
+   credentials out of the URL. If needed, enter the provider's temporary
+   API key in its own field. **Test connection** requests the model list
+   without saving anything. The key goes to MINSH and the selected provider.
+   Enter it again after changing the address or starting a run.
+3. Choose **Save address** before using a new URL in a run. Only the URL
+   is saved. Editing the URL and saving adds another entry. To delete one,
+   select it and choose **Remove**. Active runs using a removed address
+   stop at the next check. Requests already sent may finish.
+4. Choose the model. When llama.cpp lists presets or aliases, the picker
+   shows those entries and hides unnamed cache variants. Display names use
+   the shortest alias. Requests still use the original model ID. To use a
+   hidden variant, choose **Enter a model ID…** and paste its ID.
+5. After applying the settings, use the lightbulb next to the model in
+   **Chat** to choose a reasoning level for the next run. **Default** omits
+   `reasoning_effort`. The control is disabled during a run and when the
+   provider advertises no levels. If the llama.cpp catalog omits the levels,
+   **Apply to next run** requests `/props` with `autoload=true` for the
+   selected model. This can take a moment and may displace another model
+   on a shared server. Playground reads `chat_template_caps.reasoning_effort_levels`
+   without sending a prompt or calling tools. Browsing the list does not
+   load models. If the check fails, apply the model again to retry.
+
+### Review test access and run a prompt
+
+Check the host names above the conversation before sending. With **No hosts
+selected**, sending or replaying a prompt offers **Configure access** or
+**Continue without hosts**. Continuing applies to this run only. The model
+can still use local commands such as `help` and `ls /`. A host path in a
+prompt never grants access.
+
+Choose **Test access** to select a host. The permission editor and router
+follow the same rules as external clients. **Default service settings** uses
+the host's folder and manual service permissions. Auto-discovered services
+need explicit trust for their defaults. Use **Custom access** to narrow
+folders, paths, operations and tools. Enable **Confirm Ask calls in Playground**
+to review Ask requests yourself. The host always enforces its own restrictions.
+These choices never modify a saved key. A connection or catalog change may
+require reviewing the host before a new run.
+
+**These calls are real.** Review the command before choosing **Allow once**.
+**Replay** runs the last prompt with the preceding conversation and current
+settings. A successful replay replaces the last reply and can repeat side
+effects. During a run, the arrow in the green send button changes to
+a square. Press it to stop the agent. A command already sent to a host
+may still complete. Sequences, pipelines and background operations use the
+same command parser as external calls. A sequence stops at the first error.
+Image results require a model API that accepts image content in tool messages.
+
+Drag the top-right grip of the prompt box up to expand it or down to
+shrink it. The browser remembers its height. Double-click the grip to reset.
+
+Select a step in the chat or **Request log** to inspect the route, command,
+reply, approval and timing. **Local** means MINSH handled the operation.
+**Router denied** means MINSH blocked it. **Sent to client** indicates
+dispatch. **Client denied**, **Client error** and **Client replied** distinguish
+a confirmed refusal, an error and a successful response. A hidden object and
+a missing file can give the same error. Playground explains a restriction
+only when the selected permissions or host policy establish it. External
+clients keep their original error messages.
+
+The map includes addresses mentioned in commands
+even when the host was outside **Test access**. **Not selected** marks such
+an address and does not confirm the host exists. A crossed dashed line means
+MINSH stopped the request before sending it. To grant access for a new run,
+open **Model controls → Test access** and select the host and resources.
+**Tracing** follows the latest call automatically.
+Switch it off to keep your selection. Drag the dividers to resize the chat
+and map, or focus a divider and use the arrow keys. Double-click a divider
+or press Enter to reset it. This browser remembers the proportions.
+Collapse **Request log** to give the map more space. On narrow screens, switch between
+**Chat**, **Map** and **Request log**. Reported token counts sum the model
+turns, including any repeated input. They do not measure unique text.
+
+**Export JSON** previews the current run. By default the export includes
+timings, stages, outcomes and reported usage. The optional full export includes
+the host aliases, resources and operations at the start of the run, plus each
+operation's stage and reason for failure. Later permission edits do not change
+this snapshot. An incomplete inventory cannot describe every permission.
+The export omits connection settings, provider identities, approval tokens
+and binary payloads. Recognizable credentials in free text are masked. Review
+the preview for sensitive information before sharing. Playground does not save conversations in the
+event journal or mix them with external key traffic.
+
 ## Connect a chat
 
 ### Owner console
+
+![Overview with seven days of illustrative traffic, failed calls, connection counts and recent changes](overview.png)
+
+The chart above uses sample data. Select a metric to investigate the
+underlying events. A failed call can be a malformed command from a model.
+Check the recorded outcome before diagnosing a server or client failure.
 
 Open the server address in your browser and sign in with a passkey.
 Choose System, Light or Dark in the header. The menu button switches
@@ -777,6 +907,12 @@ between icons and labels on desktop and opens the menu on mobile.
 - **Overview** counts completed MINSH calls over seven UTC dates, including
   today's calls, root discovery and server denials. An Ask continuation
   completes the original call. Failed bearer checks count separately.
+  The first card plots all calls and the **Failed calls** subset on the same
+  daily scale. A call can fail because of an invalid command, a timeout,
+  an unavailable host or a server error. Access denials count separately.
+  Select **Failed calls** to see the recorded reasons in **Events**.
+  Trends start on the first recorded day. **Hosts online** shows current
+  connections.
   Choose **Host requests** for daily host totals including those recorded
   before the upgrade. These overlap with MCP calls and are never added to
   them. Hover or focus a day for its breakdown. Select a day in **MCP calls**
@@ -862,7 +998,7 @@ The [quick start](quick-start.md) uses two clients with one read-only
 folder each. This example adds invoice and mail services to archive.host.
 Only office.host has a newer client available.
 
-![Host cards showing two MCP services, shared folders and an available update](hosts.png)
+![Two connected clients showing their versions, shared folders and permissions](hosts.png)
 
 Opening the host inventory does not browse files or start providers.
 **Last seen** reflects the latest catalog.
@@ -1083,7 +1219,30 @@ with the qualified name in column zero. Check `cols` before selecting a
 column for a different query. Pass a name from your search to
 `get_code_snippet` in place of `demo.Router`.
 
-Use one path per `ls`. Before calling an unfamiliar tool, run `TOOL --help`.
+With the 0.4.0 client and server, group absolute paths on one host. Place
+flags before the paths and options such as `--lines` after them.
+
+```sh
+ls -la /devhost.host/projects /devhost.host/notes
+cat /devhost.host/notes/plan.md /devhost.host/notes/status.md
+cat /devhost.host/projects/*/README.md 2>/dev/null | grep 'Release'
+```
+
+Unquoted `*`, `?` and bracket patterns in `ls` and `cat` match visible entries
+one directory level at a time, in name order. Start a pattern with a dot to
+match dotfiles. Quote literal wildcards. Host names must be explicit.
+Each match still requires permission for the operation. In particular,
+a listed file may be unreadable. A missing match or failed operand marks
+the response as an error. Check for partial output before drawing conclusions.
+Filters apply to the combined successful output without the path headings.
+Use `--json` for per-path results. Run a background job or resume a listing
+cursor with one concrete path. Older clients need separate commands.
+
+A standalone `2>/dev/null` at the end of a stage is accepted for compatibility.
+MINSH opens no destination and still reports errors. Other redirects remain
+unsupported. Use `;` for independent commands. Execution stops at the first error.
+
+Before calling an unfamiliar tool, run `TOOL --help`.
 Help includes a schema-checked example when one can be generated. Replace
 sample values before use. Quote patterns containing special characters,
 such as `'^(start|stop)$'`. Check current source files when an index
@@ -1216,7 +1375,7 @@ by the server.
 When upgrading from 0.3.2 through 0.3.6, keep the server database and each client profile.
 Update the server first. Existing keys retain their assignments and no MCP
 service becomes trusted automatically. In **Hosts**, choose **Check for updates**
-and **Update to 0.3.7** for one host at a time. Wait for **Updated and
+and **Update to 0.4.0** for one host at a time. Wait for **Updated and
 reconnected** and confirm the client version. On each host, the optional
 `minsh doctor --providers` check verifies its local catalog. Review the
 [service defaults](#discover-tools-in-the-console) before enabling trust.
