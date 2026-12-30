@@ -49,6 +49,9 @@ func (s *searchPage) sign(b []byte) []byte {
 	mac := hmac.New(sha256.New, s.engine.cursorKey[:])
 	o := s.opt
 	json.NewEncoder(mac).Encode([]any{"search", s.who, s.engine.TreeVersion(), s.cmd.op, s.cmd.target, o.pattern, o.expression != nil, o.kind, o.depth, o.pageSize, o.fold, o.size, o.age, s.cmd.flags, s.cmd.before, s.cmd.after})
+	if s.cmd.include != "" {
+		json.NewEncoder(mac).Encode(s.cmd.include)
+	}
 	mac.Write(b)
 	return mac.Sum(nil)
 }
@@ -85,6 +88,9 @@ var pageFull = errors.New("search page ready")
 
 func (s *searchPage) pause(reason string, line int, data []byte) error {
 	s.reason = reason
+	if len(s.cmd.paths) > 0 {
+		return pageFull // A cursor cannot resume a batch of paths.
+	}
 	b, err := json.Marshal(searchPosition{s.index, line, s.view(data)})
 	if err != nil {
 		return limit
@@ -117,7 +123,7 @@ func (s *searchPage) scan(ctx context.Context, v *volume, p []string, nodes []no
 				break
 			}
 			next := path.Join(relative(p[:len(p)-1]), n.Name)
-			if !v.can("search", next) || !v.can("read", next) {
+			if !s.cmd.includes(n.Name) || !v.can("search", next) || !v.can("read", next) {
 				break
 			}
 			names = append(names, next)
@@ -153,6 +159,12 @@ func (s *searchPage) emitLine(name string, num int, line, data []byte) error {
 	}
 	txt := string(line)
 	item := object{"path": name, "line": num, "text": txt}
+	if strings.Contains(s.cmd.flags, "h") {
+		if strings.Contains(s.cmd.flags, "n") {
+			txt = fmt.Sprintf("%d:%s", num, txt)
+		}
+		return s.emit(item, txt, num, data)
+	}
 	return s.emit(item, fmt.Sprintf("%s:%d:%s", name, num, txt), num, data)
 }
 
@@ -331,7 +343,7 @@ func (s *searchPage) visit(ctx context.Context, dir string, parts []string, sing
 					return err
 				}
 			}
-		} else if !folder && n.Type != "link" {
+		} else if !folder && n.Type != "link" && s.cmd.includes(n.Name) {
 			err := s.grep(ctx, nodes[i:], child, firstLine)
 			if err == unavailable && !single {
 				s.skipped = true
@@ -366,33 +378,80 @@ func (e *Engine) search(ctx context.Context, who string, c command, o options) (
 			return nil, err
 		}
 	}
-	single := false
-	p := c.parts
-	if c.op == "grep" && len(p) > 1 {
-		v := e.volumes[p[1]]
-		single = (len(p) == 2 && p[1] == "AGENTS.md") || (v != nil && v.svc != nil && (len(p) == 3 && p[2] == "AGENTS.md" || len(p) == 4 && p[2] == "bin"))
-		if v != nil && v.fs != nil {
-			if !v.can("search", relative(p)) || !v.can("read", relative(p)) || v.Excluded(relative(p)) {
-				return nil, unavailable
-			}
-			info, err := v.fs.Metadata(relative(p))
-			if err != nil {
-				return nil, unavailable
-			}
-			single = info.Mode().IsRegular()
-			if single && mediaKind(c.target) != "read" {
-				return nil, unavailable
-			}
-		}
+	var err error
+	if len(c.paths) == 0 {
+		err = s.visitTarget(ctx, c)
+	} else {
+		err = s.visitPaths(ctx, c)
 	}
-	err := s.visit(ctx, c.target, p, single)
 	if err != nil && err != pageFull {
 		return nil, err
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	data := object{"entries": s.entries, "scanned": s.scanned, "truncated": s.next != "" || s.skipped}
+	return s.result(), nil
+}
+
+// All roots share one scan, byte and output budget. A cursor only makes
+// sense for one exact root. A partial batch must never look complete.
+func (s *searchPage) visitPaths(ctx context.Context, c command) error {
+	paths := c.paths
+	c.paths = nil
+	budget := 10000
+	for _, operand := range paths {
+		targets, err := s.engine.expand(ctx, s.who, operand, c, &budget)
+		if err != nil {
+			return err
+		}
+		for _, target := range targets {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !s.engine.current() {
+				return changed
+			}
+			if err := c.setPath(target.Path); err != nil {
+				return err
+			}
+			if _, err := s.engine.prepare(ctx, s.who, c); err != nil {
+				return err
+			}
+			if err := s.visitTarget(ctx, c); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *searchPage) visitTarget(ctx context.Context, c command) error {
+	s.pending = nil
+	single := false
+	p := c.parts
+	if c.op == "grep" && len(p) > 1 {
+		v := s.engine.volumes[p[1]]
+		single = (len(p) == 2 && p[1] == "AGENTS.md") || (v != nil && v.svc != nil && (len(p) == 3 && p[2] == "AGENTS.md" || len(p) == 4 && p[2] == "bin"))
+		if v != nil && v.fs != nil {
+			if !v.can("search", relative(p)) || !v.can("read", relative(p)) || v.Excluded(relative(p)) {
+				return unavailable
+			}
+			info, err := v.fs.Metadata(relative(p))
+			if err != nil {
+				return unavailable
+			}
+			single = info.Mode().IsRegular()
+			if single && mediaKind(c.target) != "read" {
+				return unavailable
+			}
+		}
+	}
+	return s.visit(ctx, c.target, p, single)
+}
+
+func (s *searchPage) result() *result {
+	c, o := s.cmd, s.opt
+	data := object{"entries": s.entries, "scanned": s.scanned, "truncated": s.reason != "" || s.skipped}
 	if c.op == "grep" {
 		data["text_objects"] = s.textObjects
 		if len(s.skippedMedia) > 0 {
@@ -414,7 +473,7 @@ func (e *Engine) search(ctx context.Context, who string, c command, o options) (
 	if o.cursor != "" {
 		data["continued"] = true
 	}
-	return text(strings.Join(s.lines, "\n"), data), nil
+	return text(strings.Join(s.lines, "\n"), data)
 }
 
 // Keep at most B preceding lines. Re-scan on continuation so context
@@ -474,7 +533,11 @@ func (s *searchPage) grepLines(ctx context.Context, name string, data []byte, st
 		}
 	}
 	if countOnly {
-		return s.emit(object{"path": name, "count": count}, fmt.Sprintf("%s:%d", name, count), 0, nil)
+		label := fmt.Sprintf("%s:%d", name, count)
+		if strings.Contains(s.cmd.flags, "h") {
+			label = fmt.Sprint(count)
+		}
+		return s.emit(object{"path": name, "count": count}, label, 0, nil)
 	}
 	return nil
 }

@@ -100,6 +100,16 @@ async def test_live_cache_revocation_and_late_message(monkeypatch, caplog):
     assert (await task).isError
     assert keys.counts[-1] == ("device", "denied")
     keys.active = True
+    # A reply from a disappearing channel must also be withheld, but
+    # should never inflate the permission denial count.
+    task, id = await request(a)
+    held = active.pop("link")
+    reply(a, id, "SECRET_SENTINEL")
+    result = await task
+    assert result.isError and "Outcome unknown" in result.content[0].text
+    assert "SECRET_SENTINEL" not in result.model_dump_json()
+    assert keys.counts[-1] == ("device", "error")
+    active["link"] = held
     principal.key_id = "one"
     task, id = await request(a, "a" * 64)
     b, new = await connect()
@@ -153,6 +163,49 @@ async def test_alias_collision_and_pre_grant_migration(tmp_path):
         assert db.execute("SELECT grant_id FROM minsh_host_grants").fetchall() == [
             (grant,)
         ]
+
+
+@pytest.mark.asyncio
+async def test_grep_operands_routing_and_projection(monkeypatch):
+    mounts, paths = [], []
+    cmd = "grep -Rih --include='*.md' 'two words' /dev.host/docs/*.md /dev.host/other"
+    assert route(cmd, mount=mounts, target_path=paths) == "dev.host"
+    assert mounts == ["docs", "other"] and paths == ["docs/*.md", "other"]
+    paths.clear()
+    assert route("grep /dev.host/docs '/other.host/literal'", target_path=paths) == "dev.host"
+    assert paths == ["docs"]
+    assert router.output_mode("grep /dev.host/docs '--json' 2>/dev/null")[1] is False
+    assert router.output_mode(cmd + " --json 2>/dev/null") == (cmd, True)
+    monkeypatch.setattr(router, "current_principal", lambda: SimpleNamespace(key_id="one"))
+    socket = Socket()
+    gateway = router.Router(Grants(), Settings(), {"link": SimpleNamespace(websocket=socket)})
+    device = SimpleNamespace(id="link", connector_id="device", credential_generation=1)
+    serving = asyncio.create_task(gateway.serve(socket, device, SimpleNamespace(name="dev")))
+    try:
+        assert (await socket.receive())["type"] == "ready"
+        invalid = cmd + "; grep x /dev.host/docs /other.host/docs"
+        result = await asyncio.wait_for(gateway.invoke(invalid, public=True), 2)
+        assert result.isError and socket.sent.empty()
+        for suffix, sent in [(" --json; echo done", cmd), (" --json;", cmd),
+                             (" --json 2>/dev/null | head -c 100", cmd + " --json 2>/dev/null | head -c 100")]:
+            task = asyncio.create_task(gateway.invoke(cmd + suffix, public=True))
+            msg = await socket.receive()
+            assert msg["command"] == sent
+            socket.incoming.put_nowait({
+                "id": msg["id"], "type": "result",
+                "result": {"content": [{"type": "text", "text": "hit"}], "structuredContent": {"n": 1}},
+            })
+            result = await task
+            assert not result.isError
+            if "|" in suffix:
+                assert result.content[0].text == "hit"
+            else:
+                assert json.loads(result.content[0].text)["n"] == 1
+                if "done" in suffix:
+                    assert result.content[-1].text == "done"
+    finally:
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -392,14 +445,14 @@ async def test_service_hold_waits_outside_slots_and_reloads_grant(monkeypatch, c
     frame = await socket.receive()
     assert frame["held"] == ["one.mcp"]
     result = router.CallToolResult(content=[router.TextContent(type="text", text="ok")])
-    channel.pending[frame["id"]].set_result((result, "", None))
+    channel.pending[frame["id"]].set_result((result, "", None, None))
     assert not (await sibling).isError
     rows["dev.host"] = dict(rows["dev.host"], grant_id="fresh", rules="{}")
     gateway.holds.pop(scope)
     gate.set()
     frame = await socket.receive()
     assert frame["command"] == command and frame["rules"] == {} and "held" not in frame
-    channel.pending[frame["id"]].set_result((result, "", None))
+    channel.pending[frame["id"]].set_result((result, "", None, None))
     await waiting
     gateway.recovery["device"] = {"one.mcp": ("operation", "revision")}
     assert (await gateway.invoke(command)).isError

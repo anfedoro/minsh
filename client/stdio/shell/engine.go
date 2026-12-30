@@ -130,6 +130,19 @@ type operation = func(context.Context) (*result, error)
 
 func (e *Engine) prepare(ctx context.Context, who string, c command) (operation, error) {
 	if len(c.paths) > 0 {
+		if c.op == "grep" {
+			if len(c.parts) == 0 || c.parts[0] != e.host {
+				return nil, unavailable
+			}
+			o, err := settings(c)
+			if err != nil {
+				return nil, err
+			}
+			if o.cursor != "" {
+				return nil, errors.New("resume grep with one explicit path")
+			}
+			return func(ctx context.Context) (*result, error) { return e.search(ctx, who, c, o) }, nil
+		}
 		return func(ctx context.Context) (*result, error) { return e.readPaths(ctx, who, c) }, nil
 	}
 	if c.op == "echo" {
@@ -334,7 +347,11 @@ func (e *Engine) runCommands(ctx context.Context, who, line string) *result {
 		}
 	}
 	if len(commands) == 1 {
-		return e.execute(ctx, who, commands[0])
+		r := e.execute(ctx, who, commands[0])
+		if pipelines[0].asJSON {
+			return publicResult(r, true)
+		}
+		return r
 	}
 	// A stateless approval retry must never replay earlier operations.
 	ctx = WithConfirmation(ctx, nil)
@@ -349,7 +366,7 @@ func (e *Engine) runCommands(ctx context.Context, who, line string) *result {
 			combined.IsError = true
 			combined.Content = append(combined.Content, &mcp.TextContent{Text: fmt.Sprintf("Command %d failed. Sequence stopped.", i+1)})
 		}
-		combined.Content = append(combined.Content, publicResult(r, false).Content...)
+		combined.Content = append(combined.Content, publicResult(r, pipelines[i].asJSON).Content...)
 		if !combined.IsError {
 			items = append(items, publicResult(r, true).StructuredContent)
 		}
@@ -388,6 +405,9 @@ func (e *Engine) execute(ctx context.Context, who string, c command) *result {
 		}
 		if !e.current() {
 			return nil, changed
+		}
+		if c.pipeJSON {
+			r = publicResult(r, true)
 		}
 		return pipeline(r, c.filters)
 	}

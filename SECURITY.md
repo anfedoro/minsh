@@ -16,6 +16,11 @@ as able to read the shared files and call all allowed tools on those hosts.
   secrets or file contents. Recording stops after 15 minutes. **Clear details**
   stops it immediately and removes the current grant’s details from server memory.
   See [logging limits](docs/guide.md#inspect-a-request).
+- [Shell diagnostics](docs/guide.md#shell-diagnostics) keeps seven UTC days
+  of aggregate counts, including recognized model names and reasoning levels
+  when available. It excludes user identities, prompts, paths, command
+  arguments and results. A correction reference links two calls for counting
+  only. Each call still goes through its own access checks.
 - [Playground](docs/guide.md#playground) uses the owner session with separate
   test grants. It sends prompts, prior chat turns and tool results to the
   configured model provider. Use only a trusted provider. Calls and replays

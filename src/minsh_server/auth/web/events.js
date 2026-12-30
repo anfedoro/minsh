@@ -341,8 +341,72 @@ const activity = (() => {
     return join([describe(target),describe(name)]);
   }
 
+  let shellTicket = 0;
+  async function shellStats() {
+    const serial = ++shellTicket;
+    if (!$("shell-stats").open) return;
+    const panel = $("shell-groups");
+    const day = $("event-day").value;
+    panel.replaceChildren(element("small", "Loading…"));
+    try {
+      const {groups, totals, gaps} = await api("events/shell?" + new URLSearchParams({day}));
+      if (serial !== shellTicket) return;
+      const hints = {
+        flag: "Unsupported or repeated flag", quoting: "Unfinished quote or escape",
+        host_path: "Invalid host path", multiple_paths: "Unsupported path combination",
+        host_glob: "Wildcard in host name", context: "Invalid grep context range",
+        grep_filter: "Invalid grep filter", regexp: "Invalid regular expression",
+        include: "Invalid filename filter", glob: "Invalid glob", expansion: "Shell expansion",
+        redirect: "Unsupported redirect", conditional: "Conditional operator",
+        operands: "Missing or misplaced argument", approval_declined: "Approval declined",
+        command_line: "Invalid command line", empty_stage: "Empty pipeline stage",
+        pipeline: "Invalid pipeline", shell_operator: "Unsupported shell operator",
+        sequence_limit: "Too many commands", pipeline_limit: "Too many stages",
+        search: "Incomplete search", access: labels.denied, access_changed: "Access changed",
+        arguments: "Invalid arguments", syntax: "Invalid syntax", address: "Invalid path",
+        transport: "Connection problem", limit: "Limit reached", execution: "Execution failed",
+        unavailable_or_denied: "Unavailable or access denied", unknown: "Unknown outcome"
+      };
+      const location = {
+        validation: "During validation", router: "At the router", transport: "In transit",
+        client: "On the client", provider: "At the provider", local: "On the server"
+      };
+      const label = s => s.replaceAll("_", " ");
+      const n = value => value.toLocaleString("en-US");
+      const line = element("div", join([day || "Last 7 UTC days", "MCP " + n(totals.mcp),
+        "Playground " + n(totals.playground), "All categories and results"]));
+      panel.replaceChildren(line);
+      if (gaps) panel.append(element("small", "Some observations may be missing."));
+      if (!groups.length) {
+        panel.append(element("small", "No unsuccessful commands recorded for this period."));
+        return;
+      }
+      const rows = element("div", "", "shell-rows");
+      for (const g of groups) {
+        const row = element("div", "", "shell-row");
+        const who = element("div", g.source === "mcp" ? "External MCP" : "Playground");
+        const model = join([g.model !== "unknown" && g.model, g.effort !== "unknown" && "Effort " + g.effort]);
+        if (model) who.append(element("small", model));
+        const detail = g.construct !== "unknown" && g.construct !== g.category;
+        const code = detail ? g.construct : g.category;
+        const issue = element("div", hints[code] || labels[code] || label(code));
+        issue.append(element("small", join([location[g.stage] || label(g.stage), detail && label(g.category)])));
+        const count = element("div", n(g.calls) + " of " + n(g.total) + (g.total === 1 ? " call" : " calls"));
+        count.append(element("small", g.corrected || g.failed ?
+          join([n(g.corrected) + " corrected", n(g.failed) + " failed again", n(g.unknown) + " unknown"]) :
+          "Correction unknown"));
+        row.append(element("code", g.verb), who, issue, count);
+        rows.append(row);
+      }
+      panel.append(rows, element("small", "Totals cover the same command, source, model and effort. Unknown model details are omitted. Only explicitly linked corrections count."));
+    } catch {
+      if (serial === shellTicket) panel.replaceChildren(element("small", "Shell diagnostics unavailable. Reopen to retry."));
+    }
+  }
+
   async function refresh(focusId) {
     const serial = ++ticket;
+    shellStats();
     const params = new URLSearchParams({day:$("event-day").value, category:$("event-category").value,
       outcome:$("event-result").value, offset});
     try {
@@ -543,11 +607,15 @@ const activity = (() => {
     ticket++;
     stop();
     keyChanged(null);
+    shellTicket++;
+    $("shell-stats").open = false;
+    $("shell-groups").replaceChildren();
     $("records").replaceChildren();
     $("recorded-route").replaceChildren();
     snapshot = null;
   }
   function init() {
+    $("shell-stats").ontoggle = shellStats;
     $("reset-events").onclick = () => open();
     for (const field of ["day","category","result"]) {
       $("event-"+field).onchange = () => {

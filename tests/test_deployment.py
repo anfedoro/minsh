@@ -746,6 +746,9 @@ mcp.run(transport="stdio")
                     "cat /demo.host/workspace/scan.pdf --pages 1-2 --format image",
                     "grep /demo.host/workspace/sample.txt workspace",
                     "grep /demo.host/workspace workspace --depth 1",
+                    "grep -Rihn --include='*.txt' WORKSPACE /demo.host/workspace/s*.txt /demo.host/workspace/sample.txt",
+                    "grep /demo.host/workspace/sample.txt -i WORKSPACE --json 2>/dev/null | head -c 100",
+                    "grep /demo.host/workspace/sample.txt workspace --json; echo done",
                     "grep -E /demo.host/workspace/sample.txt '^Local (workspace|example)' | grep -E 'sample$' | wc -l",
                     "ls /demo.host/mail.mcp/bin",
                     "cat /demo.host/mail.mcp/AGENTS.md",
@@ -805,6 +808,27 @@ mcp.run(transport="stdio")
                     elif line.startswith("echo "):
                         assert remote.structuredContent["subject"] == "/beta.host/ | ls"
                 assert page_results[page] == page_results[piped_page]
+                # Check both sides of the actual tunnel. No need to retain the
+                # pattern, host path or response to distinguish these errors.
+                bad = await run("grep -Z PRIVATE /demo.host/workspace")
+                assert bad.isError
+                fixed = await session.call_tool(
+                    "minsh", {"command": "grep -i workspace /demo.host/workspace/sample.txt"},
+                    meta={"minsh.dev/corrects": bad.meta["minsh.dev/errorId"]},
+                )
+                assert not fixed.isError
+                malformed = await run("grep -E /demo.host/workspace '['")
+                assert malformed.isError
+                assert "shell_issue" not in malformed.model_dump_json()
+                async with asyncio.timeout(5):
+                    while True:
+                        stats = (await http.get("/admin/events/shell")).json()
+                        issues = {(g["stage"], g["construct"]): g for g in stats["groups"] if g["verb"] == "grep"}
+                        if ("client", "regexp") in issues:
+                            break
+                        await asyncio.sleep(.05)
+                assert issues["validation", "flag"]["corrected"] == 1
+                assert all(secret not in str(stats) for secret in (key, "PRIVATE", "demo.host", "sample.txt"))
                 # OS execute bits do not make a script or a native binary a MINSH tool.
                 folder = "/demo.host/workspace/bin"
                 files = (await structured("ls -l " + folder)).structuredContent["entries"]
@@ -1095,6 +1119,7 @@ mcp.run(transport="stdio")
 
             await change("grant-hosts", id=key.split("_")[1], hosts=[])
             # A previously discovered PDF must not be readable after revocation.
+            assert (await run("grep workspace /demo.host/workspace/*.txt /demo.host/workspace/sample.txt")).isError
             denied_page = await run(
                 "cat /demo.host/workspace/scan.pdf --pages 2 --format image"
             )
@@ -1115,7 +1140,7 @@ mcp.run(transport="stdio")
             assert (await run(command)).isError
             owner_state = (await http.get("/admin/state")).json()
             after = next(h["usage"] for h in owner_state["hosts"] if h["id"] == host)
-            assert after["denied"] == usage.get("denied", 0) + 3
+            assert after["denied"] == usage.get("denied", 0) + 4
             assert after["success"] == usage["success"] + 2
             assert after["error"] == usage["error"] + 4
             # Exercise live policy replacement and scoped requests over the real tunnel.

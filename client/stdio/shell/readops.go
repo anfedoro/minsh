@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // A transform consumes validated local text only. No shell, tool calls,
@@ -39,6 +40,19 @@ func textTransform(args []string) (transform, error) {
 			return strconv.Itoa(n), nil
 		}, nil
 	case "head", "tail":
+		if args[0] == "head" && len(args) == 3 && args[1] == "-c" {
+			n, err := strconv.ParseUint(args[2], 10, 32)
+			if err != nil || n > maxText {
+				return nil, errors.New("use head -c BYTES with 0..1048576 bytes of text")
+			}
+			return func(_ context.Context, b []byte) (string, error) {
+				end := min(len(b), int(n))
+				for end > 0 && end < len(b) && !utf8.RuneStart(b[end]) {
+					end--
+				}
+				return string(b[:end]), nil
+			}, nil
+		}
 		n, ok := lineCount(args)
 		if !ok {
 			return nil, syntax

@@ -329,6 +329,9 @@ func (c *Client) connected(parent context.Context, conn tunnel.Conn, engine *she
 			}
 			r := view.ExecuteGrant(request, msg.Caller, msg.Command, msg.Rules, msg.TrustedMCP)
 			reply := map[string]any{"type": "result", "id": msg.ID, "result": r}
+			if issue := shell.IssueCode(r); issue != "" {
+				reply["shell_issue"] = issue
+			}
 			if name := engine.ServiceName(msg.Command); name != "" {
 				reply["service"] = name
 			}

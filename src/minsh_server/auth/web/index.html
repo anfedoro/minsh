@@ -134,6 +134,10 @@
             <button id="reset-events" class="text">Reset</button>
           </div>
           <small>Latest 5,000 calls, protocol events and connections over 7 UTC days. Protocol status reflects the server response. Failed API key checks are grouped by hour. Access history retains the last 50 changes.</small>
+          <details id="shell-stats">
+            <summary>Shell diagnostics</summary>
+            <div id="shell-groups" aria-live="polite"></div>
+          </details>
           <div id="records"></div>
           <div class="split" id="pages">
             <button id="newer" class="quiet">Newer</button><small id="range"></small>

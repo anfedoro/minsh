@@ -18,6 +18,8 @@ var (
 	changed        = errors.New("catalog or policy changed")
 	incompatible   = errors.New("incompatible pipeline data")
 	downstream     = errors.New("service unavailable or invalid response")
+	toolFailure    = errors.New("downstream tool returned an error")
+	invalidGlob    = errors.New("invalid glob in path")
 	unknownOutcome = errors.New("downstream tool response unavailable, outcome unknown. Check the effect before retrying")
 )
 
@@ -30,18 +32,20 @@ type command struct {
 	input                    object
 	filters                  []filter
 	regex                    bool
-	flags                    string
+	pipeJSON                 bool
+	flags, include           string
 	before, after            int
 	reader                   []string
 	each                     []string
 	background, hidden, long bool
 }
 
-// Only path operands of ls and cat consume glob metadata. All commands
+// Only path operands of ls, cat and grep consume glob metadata. All commands
 // receive the original literal values, including quoted metacharacters.
 type pipelineTokens struct {
-	stages   [][]string
-	patterns map[[2]int]string
+	stages           [][]string
+	patterns         map[[2]int]string
+	asJSON, pipeJSON bool
 }
 
 // Tokenize only the MINSH grammar. Quoted data never becomes syntax again.
@@ -53,7 +57,7 @@ func lex(line string) ([]pipelineTokens, error) {
 	var patterns map[[2]int]string
 	stages := [][]string{nil}
 	var word, pattern strings.Builder
-	var glob, redirected bool
+	var glob, redirected, lastJSON bool
 	literal := func(r rune) {
 		word.WriteRune(r)
 		if strings.ContainsRune("*?[]-^", r) {
@@ -68,6 +72,7 @@ func lex(line string) ([]pipelineTokens, error) {
 		if active {
 			i := len(stages) - 1
 			arg := word.String()
+			lastJSON = !quoted && arg == "--json"
 			if i == 0 && len(stages[i]) > 0 && !quoted && !endOptions {
 				help = help || arg == "--help"
 				endOptions = arg == "--"
@@ -86,6 +91,17 @@ func lex(line string) ([]pipelineTokens, error) {
 			active = false
 		}
 	}
+	// A grep result may be requested as JSON before a pipe or semicolon.
+	// Preserve quoted and escaped patterns, and never consume provider arguments.
+	grepJSON := func() bool {
+		a := stages[0]
+		if !lastJSON || len(stages) != 1 || len(a) < 4 || a[0] != "grep" {
+			return false
+		}
+		stages[0] = a[:len(a)-1]
+		return true
+	}
+	var asJSON, pipeJSON bool
 	finish := func() error {
 		if len(stages[len(stages)-1]) == 0 {
 			return syntax
@@ -101,7 +117,8 @@ func lex(line string) ([]pipelineTokens, error) {
 				stages[0] = append(stages[0], last)
 			}
 		}
-		commands = append(commands, pipelineTokens{stages, patterns})
+		commands = append(commands, pipelineTokens{stages: stages, patterns: patterns, asJSON: asJSON, pipeJSON: pipeJSON})
+		asJSON, pipeJSON = false, false
 		patterns = nil
 		stages = [][]string{nil}
 		help, endOptions = false, false
@@ -151,12 +168,16 @@ func lex(line string) ([]pipelineTokens, error) {
 			redirected = true
 		case r == '|':
 			flush()
+			if len(stages) == 1 {
+				pipeJSON = grepJSON()
+			}
 			if len(stages) >= 16 || len(stages[len(stages)-1]) == 0 {
 				return nil, syntax
 			}
 			stages = append(stages, nil)
 		case r == ';':
 			flush()
+			asJSON = grepJSON()
 			if err := finish(); err != nil {
 				return nil, err
 			}
@@ -200,7 +221,7 @@ func parse(line string) (command, error) {
 
 func parseStages(tokens pipelineTokens) (command, error) {
 	stages := tokens.stages
-	var c command
+	c := command{pipeJSON: tokens.pipeJSON}
 	topic, err := helpTopic(stages)
 	if err != nil {
 		return c, err
@@ -242,15 +263,24 @@ func parseStages(tokens pipelineTokens) (command, error) {
 	if len(a) == 0 {
 		return c, syntax
 	}
-	if err := c.setPath(a[0]); err != nil {
-		return c, err
+	stage := len(tokens.stages) - len(stages)
+	first := len(stages[0]) - len(a)
+	if c.background && stage == 0 {
+		first++ // nohup was removed from stages, but not from glob positions.
 	}
-	c.args = a[1:]
-	if c.op == "ls" || c.op == "cat" || c.op == "tree" && strings.Contains(c.flags, "R") {
-		stage := len(tokens.stages) - len(stages)
-		first := len(stages[0]) - len(a)
-		if err := c.pathArguments(a, tokens.patterns, stage, first); err != nil {
+	if c.op == "grep" {
+		if err := c.grepArguments(a, tokens.patterns, stage, first); err != nil {
 			return c, err
+		}
+	} else {
+		if err := c.setPath(a[0]); err != nil {
+			return c, err
+		}
+		c.args = a[1:]
+		if c.op == "ls" || c.op == "cat" || c.op == "tree" && strings.Contains(c.flags, "R") {
+			if err := c.pathArguments(a, tokens.patterns, stage, first); err != nil {
+				return c, err
+			}
 		}
 	}
 	if c.input != nil && (len(c.args) != 0 || c.long || c.hidden || c.reader != nil || c.each != nil) {

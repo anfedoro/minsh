@@ -22,11 +22,55 @@ const maxOutput = 8 << 20
 const maxText = 1 << 20
 const maxRows = 65536
 
+var (
+	grepFilterUsage  = errors.New("grep [-iE] expects one quoted expression. Run help grep")
+	incompleteSearch = errors.New("pipeline input incomplete. Narrow the search or run it without filters and follow next_cursor if present")
+)
+
 func text(s string, data any) *result {
 	return &result{Content: []mcp.Content{&mcp.TextContent{Text: s}}, StructuredContent: data}
 }
 func structured(data any) *result { b, _ := json.Marshal(data); return text(string(b), data) }
-func failure(err error) *result   { r := text(err.Error(), nil); r.IsError = true; return r }
+func failure(err error) *result {
+	r := &result{}
+	r.SetError(err)
+	return r
+}
+
+// IssueCode is sent only to the owner's router. Never inspect provider
+// messages or send their text as telemetry.
+func IssueCode(r *mcp.CallToolResult) string {
+	if !r.IsError {
+		return ""
+	}
+	err := r.GetError()
+	switch {
+	case errors.Is(err, syntax):
+		return "arguments"
+	case errors.Is(err, invalidExpression), errors.Is(err, complexExpression):
+		return "regexp"
+	case errors.Is(err, invalidGlob), errors.Is(err, invalidInclude):
+		return "glob"
+	case errors.Is(err, grepFilterUsage):
+		return "grep_filter"
+	case errors.Is(err, incompleteSearch):
+		return "incomplete_search"
+	case errors.Is(err, incompatible):
+		return "pipeline"
+	case errors.Is(err, unavailable):
+		return "unavailable"
+	case errors.Is(err, changed):
+		return "policy_changed"
+	case errors.Is(err, limit):
+		return "limit"
+	case errors.Is(err, downstream), errors.Is(err, toolFailure):
+		return "provider"
+	case errors.Is(err, unknownOutcome):
+		return "unknown_outcome"
+	}
+	return ""
+}
+
 func bounded(r *result) bool {
 	b, err := json.Marshal(r)
 	return err == nil && len(b) <= maxOutput
@@ -116,7 +160,6 @@ func compileFilters(stages [][]string) ([]filter, error) {
 }
 
 func grepFilter(args []string) (*regexp.Regexp, string, error) {
-	usage := errors.New("grep [-iE] expects one quoted expression. Run help grep")
 	flags := ""
 	for len(args) > 0 {
 		arg := args[0]
@@ -131,7 +174,7 @@ func grepFilter(args []string) (*regexp.Regexp, string, error) {
 		args = args[1:]
 	}
 	if len(args) != 1 || args[0] == "" {
-		return nil, "", usage
+		return nil, "", grepFilterUsage
 	}
 	if flags == "" {
 		return nil, args[0], nil
@@ -143,8 +186,8 @@ func grepFilter(args []string) (*regexp.Regexp, string, error) {
 func validFilter(f []string) bool {
 	switch f[0] {
 	case "head", "tail":
-		_, ok := lineCount(f)
-		return ok
+		_, err := textTransform(f)
+		return err == nil
 	case "wc":
 		return len(f) == 2 && slices.Contains([]string{"-l", "-w", "-c"}, f[1])
 	case "sort":
@@ -291,7 +334,7 @@ func pipeline(r *result, filters []filter) (*result, error) {
 	}
 	if d, ok := r.StructuredContent.(object); ok && (d["truncated"] == true || d["continued"] == true) {
 		if d["scanned"] != nil {
-			return nil, errors.New("pipeline input incomplete. Run the search without filters and follow next_cursor or narrow the search")
+			return nil, incompleteSearch
 		}
 		return nil, fmt.Errorf("pipeline input incomplete: %w", limit)
 	}
@@ -346,17 +389,32 @@ func pipeline(r *result, filters []filter) (*result, error) {
 				chunk = chunk[n:]
 			}
 			lines = slices.Values(counts)
+		case "head":
+			if len(f) != 3 || f[1] != "-c" {
+				lines = streamLines(lines, stage)
+				break
+			}
+			fallthrough
 		case "sed":
 			fn, _ := textTransform(f)
-			out, err := fn(context.Background(), []byte(joinLines(lines)))
+			var input string
+			if i == 0 && f[0] == "head" {
+				input = r.Content[0].(*mcp.TextContent).Text
+			} else {
+				input = joinLines(lines)
+			}
+			out, err := fn(context.Background(), []byte(input))
 			if err != nil {
 				return nil, err
+			}
+			if f[0] == "head" && i == len(filters)-1 {
+				return text(out, nil), nil
 			}
 			lines = slices.Values([]string(nil))
 			if out != "" {
 				lines = strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n")
 			}
-		case "head", "grep":
+		case "grep":
 			lines = streamLines(lines, stage)
 		case "tail":
 			n, _ := lineCount(f)
@@ -439,6 +497,9 @@ func pipeline(r *result, filters []filter) (*result, error) {
 // Keep the original command bytes (including quoting) for the actual parser.
 func outputMode(line string) (string, bool) {
 	raw := strings.TrimRight(line, " \t")
+	if strings.HasSuffix(raw, " 2>/dev/null") || strings.HasSuffix(raw, "\t2>/dev/null") {
+		raw = strings.TrimRight(strings.TrimSuffix(raw, "2>/dev/null"), " \t")
+	}
 	if strings.HasSuffix(raw, " --json") || strings.HasSuffix(raw, "\t--json") {
 		commands, err := lex(line)
 		if err == nil {

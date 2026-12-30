@@ -19,6 +19,7 @@ from .auth.owner import one, rows
 from .models import Principal
 from .playground_access import INVALID, NOT_SELECTED, Access
 from .router import TOPICS, fail, public_result
+from .shell_stats import model_labels, operation_stage
 
 TOOL = {
     "type": "function",
@@ -425,21 +426,13 @@ class Run:
         )
 
     def finish(self, event, category, duration, result, sequence):
-        if category == "denied" and not event.get("reason"):
-            stage = "router"
-        elif event["returned"]:
-            stage = "client"
-        elif event["sent"]:
-            stage = "transport"
-        elif category == "invalid_command":
-            stage = "validation"
-        else:
-            stage = "local" if event.get("local") else "router"
+        stage = operation_stage(event, category)
         if sequence and result:
             result = public_result(result, False)
         self.emit(
             "reply",
             id=event["id"],
+            action=event["action"],
             outcome=category,
             stage=stage,
             reason=event.get("reason") or (None if category == "success" else category),
@@ -490,6 +483,7 @@ class Run:
         return ("Error: " if result.isError else "") + self.text(result)
 
     async def agent(self, base, key, model, effort, messages):
+        self.shell_labels = model_labels(model, effort)
         body = {"messages": messages, "tools": [TOOL], "model": model, "stream": False}
         if effort:
             body["reasoning_effort"] = effort

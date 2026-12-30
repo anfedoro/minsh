@@ -81,6 +81,7 @@ func TestVisiblePaths(t *testing.T) {
 func TestDiscardSuffix(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"cat /demo.host/docs/a 2>/dev/null --json", "cat /demo.host/docs/a 2>/dev/null"},
+		{"grep /demo.host/docs hit --json 2>/dev/null", "grep /demo.host/docs hit"},
 		{"cat /demo.host/docs/a 2>/dev/null | wc -l --json", "cat /demo.host/docs/a 2>/dev/null | wc -l"},
 	} {
 		if raw, yes := outputMode(pair[0]); !yes || raw != pair[1] {

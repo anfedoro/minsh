@@ -177,6 +177,7 @@ client/stdio/shell/examples.go
 client/stdio/shell/files.go
 client/stdio/shell/filter.go
 client/stdio/shell/flags.go
+client/stdio/shell/grep.go
 client/stdio/shell/guidance_test.go
 client/stdio/shell/help.go
 client/stdio/shell/inventory.go
@@ -243,6 +244,7 @@ docs/payment-check.mp4
 docs/playground.png
 docs/quick-start.md
 docs/service-defaults.png
+docs/shell-diagnostics.png
 install
 pyproject.toml
 src/minsh_server/__init__.py
@@ -273,6 +275,7 @@ src/minsh_server/playground.py
 src/minsh_server/playground_access.py
 src/minsh_server/router.py
 src/minsh_server/shell_help.json
+src/minsh_server/shell_stats.py
 src/minsh_server/storage.py
 src/minsh_server/updates.py
 tests/__init__.py
@@ -313,6 +316,7 @@ tests/test_router.py
 tests/test_security.py
 tests/test_server.py
 tests/test_server_package.py
+tests/test_shell_stats.py
 tests/test_systemd.py
 tests/test_transport.py
 tests/test_updates.py

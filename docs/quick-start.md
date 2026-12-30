@@ -4,7 +4,7 @@ Check a supplier's invoice against a bank export using one MCP connection.
 Then leave only **List** on the bank export's host and ask again.
 Can the agent still verify the payment if it can see only the file name?
 
-This exercise uses MINSH 0.4.0 and fictional data from the
+This exercise uses MINSH 0.4.1 and fictional data from the
 [payment demo](../README.md#what-the-agent-sees). Two small files stand in
 for the scan and bank service. No bank account or external MCP program is
 required. The server, client connections and access checks are real.
@@ -31,9 +31,9 @@ Stop if a command fails.
 ```sh
 port=3600
 trial=$(mktemp -d "$HOME/minsh-trial-XXXXXXXX") && cd "$trial" && pwd
-curl -fsSLo compose.yaml https://raw.githubusercontent.com/anfedoro/minsh/v0.4.0/compose.yaml
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/anfedoro/minsh/v0.4.1/compose.yaml
 printf '%s\n' "COMPOSE_PROJECT_NAME=$(basename "$trial" | tr '[:upper:]' '[:lower:]')" \
-  'MINSH_IMAGE=ghcr.io/anfedoro/minsh-server:0.4.0' \
+  'MINSH_IMAGE=ghcr.io/anfedoro/minsh-server:0.4.1' \
   "MINSH_PORT=$port" "MINSH_PUBLIC_BASE_URL=http://localhost:$port" > .env
 docker compose pull server
 docker compose run --rm --pull never admin init
@@ -81,7 +81,7 @@ temporary profile for the binary, config and credentials. It assumes
 direct internet access and the standard Linux system paths.
 
 ```sh
-script=$(curl -fsSL https://github.com/anfedoro/minsh/releases/download/client-v0.4.0/install) &&
+script=$(curl -fsSL https://github.com/anfedoro/minsh/releases/download/client-v0.4.1/install) &&
   env -i HOME="${profile:?Create the profile first}" PATH=/usr/bin:/bin LANG=C.UTF-8 sh -c "$script"
 ```
 
@@ -133,7 +133,7 @@ Set `MODEL_API_KEY` separately
 if your model requires authentication.
 
 ```bash
-curl -fsSLo verify.py https://raw.githubusercontent.com/anfedoro/minsh/v0.4.0/tools/minsh-verify/verify.py
+curl -fsSLo verify.py https://raw.githubusercontent.com/anfedoro/minsh/v0.4.1/tools/minsh-verify/verify.py
 model_url=http://127.0.0.1:8000/v1
 model_id=Qwen4-35B-A3B
 endpoint=http://localhost:3600/mcp
@@ -199,6 +199,11 @@ Now uncheck **office.host** on the key and save. In a new chat explicitly
 request `cat /office.host/workspace/transfers.csv` through MINSH. If the
 agent sends the command, the server rejects it under **Denied**. An agent
 that stops after listing hosts makes no such read request.
+
+Open [Events → Shell diagnostics](guide.md#shell-diagnostics) to compare
+where calls stopped. Removing a host can stop a call at the router. A
+client can reject a read even when the host remains assigned. Playground
+and external MCP calls have separate counts.
 
 To try the same controls on an existing MCP service, use the separate
 [tool permissions check](guide.md#check-a-discovered-tool) on a test host.

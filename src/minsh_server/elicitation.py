@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, Response
 
 from .auth import current_principal
 from .router import FORM, accepted, fail
+from .shell_stats import CORRECTS, ERROR_ID
 
 VERSION = "2026-07-28"
 META = "io.modelcontextprotocol/"
@@ -190,7 +191,10 @@ class ChatTransport:
             # Required on cacheable results in 2026-07-28. Do not share across keys.
             result.update(cacheScope="private", ttlMs=0)
         result.setdefault("resultType", "complete")
+        error_id = (result.get("_meta") or {}).get(ERROR_ID)
         result["_meta"] = {META + "serverInfo": {"name": "MINSH", "version": self.router.settings.version}}
+        if error_id:
+            result["_meta"][ERROR_ID] = error_id
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": result},
                             headers={"Cache-Control": "no-store"})
 
@@ -225,8 +229,9 @@ class ChatTransport:
             )
             return finish(await p.task)
 
+        corrects = params.get("_meta", {}).get(CORRECTS)
         if not supports:
-            return finish(await self.router.invoke(command, public=True))
+            return finish(await self.router.invoke(command, public=True, corrects=corrects))
         loop = asyncio.get_running_loop()
         prompt, answer = loop.create_future(), loop.create_future()
 
@@ -234,7 +239,7 @@ class ChatTransport:
             prompt.set_result(message)
             return await answer
 
-        task = asyncio.create_task(self.router.invoke(command, confirm, public=True))
+        task = asyncio.create_task(self.router.invoke(command, confirm, public=True, corrects=corrects))
         try:
             await asyncio.wait((task, prompt), return_when=asyncio.FIRST_COMPLETED)
             if task.done():

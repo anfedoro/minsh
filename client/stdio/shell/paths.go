@@ -65,7 +65,7 @@ func (c *command) pathArguments(args []string, patterns map[[2]int]string, stage
 		if pattern != "" {
 			for _, part := range strings.Split(pattern, "/") {
 				if _, err := path.Match(part, ""); err != nil {
-					return errors.New("invalid glob in path")
+					return invalidGlob
 				}
 			}
 		}

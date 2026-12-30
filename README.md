@@ -332,6 +332,10 @@ Open **Access map**, select that key and turn on **Tracing** to follow
 requests while you ask a question. To inspect an earlier call, use
 **Events → Show on map**. [Temporary logging](docs/guide.md#inspect-a-request)
 can capture commands and responses for one key and host.
+To find recurring problems without recording command text, open
+[Events → Shell diagnostics](docs/guide.md#shell-diagnostics). It shows
+how often a command failed and where it stopped.
+
 To disconnect just this chat from a host, uncheck the
 host on its key and save. **Hosts → Revoke** disconnects it for everyone.
 
@@ -351,12 +355,13 @@ ls /nas.host/ocr.mcp/bin
 /nas.host/ocr.mcp/bin/read --help
 ```
 
-With 0.4.0 on both ends, the agent can read multiple files in one call.
-For example, on a host sharing a project folder it can compare release notes.
+On a host sharing a project folder, the agent can compare release notes.
+With MINSH 0.4.1 on both ends it can also search several folders in one call.
 
 ```sh
 ls /nas.host/projects/east /nas.host/projects/west
 cat /nas.host/projects/*/CHANGELOG.md
+grep -Rin --include='*.md' 'upgrade' /nas.host/projects/east /nas.host/projects/west
 ```
 
 Each path has its own permission check. Use a separate command per host.

@@ -371,7 +371,7 @@ async def test_scoped_host_and_single_use_ask(tmp_path, monkeypatch, accepted):
                         isError=not accepted,
                         content=[TextContent(type="text", text="OK")],
                     )
-                    channel.pending[frame["id"]].set_result((reply_msg, "", "test.mcp"))
+                    channel.pending[frame["id"]].set_result((reply_msg, "", "test.mcp", None))
                 if msg["type"] == "reply":
                     assert msg["approval"] == ("accepted" if accepted else "declined")
                     assert msg["sent"] and msg["returned"] and msg["tool"] == "lookup"
@@ -1058,7 +1058,7 @@ async def test_playground_access_diagnostics_and_dispatch(tmp_path, monkeypatch)
                         )
                     ],
                 )
-                channel.pending[frame["id"]].set_result((result, "", None))
+                channel.pending[frame["id"]].set_result((result, "", None, None))
             if event["type"] == "reply":
                 assert (
                     event["stage"] == "client" and event["sent"] and event["returned"]
@@ -1103,7 +1103,7 @@ async def test_playground_access_diagnostics_and_dispatch(tmp_path, monkeypatch)
                     and frame["elicitation"]
                 )
                 channel.pending[frame["id"]].set_result(
-                    (CallToolResult(content=[]), "", None)
+                    (CallToolResult(content=[]), "", None, None)
                 )
 
         router.channels.clear()

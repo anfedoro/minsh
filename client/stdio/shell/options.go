@@ -34,24 +34,26 @@ func searchExpression(pattern string, regex, ignoreCase bool) (*regexp.Regexp, e
 	return grepExpression(pattern)
 }
 
+var invalidExpression = errors.New("invalid grep -E expression. Use a single-quoted Go regexp up to 256 bytes. Run help grep")
+var complexExpression = errors.New("grep -E expression too complex. Simplify repetitions or alternatives")
+
 // A short counted repetition can expand to a large matching program.
 // Check both limits before keeping a compiled expression in a queued job.
 func grepExpression(pattern string) (*regexp.Regexp, error) {
-	invalid := errors.New("invalid grep -E expression. Use a single-quoted Go regexp up to 256 bytes. Run help grep")
 	if pattern == "" || len(pattern) > 256 || strings.ContainsAny(pattern, "\r\n") {
-		return nil, invalid
+		return nil, invalidExpression
 	}
 	tree, err := resyntax.Parse(pattern, resyntax.Perl)
 	if err != nil {
-		return nil, invalid
+		return nil, invalidExpression
 	}
 	prog, err := resyntax.Compile(tree.Simplify())
 	if err != nil || len(prog.Inst) > 512 {
-		return nil, errors.New("grep -E expression too complex. Simplify repetitions or alternatives")
+		return nil, complexExpression
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return nil, invalid
+		return nil, invalidExpression
 	}
 	return re, nil
 }

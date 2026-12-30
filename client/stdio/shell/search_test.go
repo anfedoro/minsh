@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,100 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestGrepCompatibilityAndAccess(t *testing.T) {
+	p, dir, _ := fixture(t)
+	for name, value := range map[string]string{
+		"a/first.md": "one\nHIT alpha", "a/not.txt": "hit unwanted", "a/third.md": "hit charlie",
+		"a/private.md": "hit SECRET", "a/.hidden.md": "hit SECRET", "b/read.md": "hit bravo",
+		"b/list.md": "hit SECRET", "private/hidden.md": "hit SECRET", "a/[a].log": "--json",
+		"b/utf.txt": "oké!",
+	} {
+		f := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(f), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "a/private.md"), filepath.Join(dir, "a/link.log")); err != nil {
+		t.Log("symlink unavailable", err)
+	}
+	e, err := Open(p, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	rules := map[string]string{"docs": "lrs", "docs/a/private.md": "", "docs/b/list.md": "lr"}
+	const root = "/demo.host/docs/"
+	run := func(line string, wantError bool) *result {
+		t.Helper()
+		r := e.ExecuteScoped(t.Context(), "owner", line, rules)
+		if got := show(r); r.IsError != wantError || strings.Contains(got, "SECRET") || strings.Contains(got, "private.md") {
+			t.Fatalf("%s: %s", line, got)
+		}
+		return r
+	}
+	for cmd, want := range map[string]string{
+		"grep -Rih hit " + root + "a":                                                     "HIT alpha\nhit unwanted\nhit charlie",
+		"grep -Rihn hit " + root + "a --include='*.md'":                                   "2:HIT alpha\n1:hit charlie",
+		"grep --include '*.md' -Rih hit " + root + "a":                                    "HIT alpha\nhit charlie",
+		"grep -hin hit " + root + "b/r*.md " + root + "a/*.md":                            "1:hit bravo\n2:HIT alpha\n1:hit charlie",
+		"grep -rin -E 'hit|missing' " + root + "b/read.md " + root + "a/first.md | wc -l": "2",
+		"grep " + root + "a/first.md -i hit":                                              root + "a/first.md:2:HIT alpha",
+		"grep -h '" + root + "a/[a].log' '--json'":                                        "--json",
+		"grep -h " + root + "*/read.md hit":                                               "hit bravo",
+		"grep -hc hit " + root + "b/read.md":                                              "1",
+		"grep -h ok " + root + "b/utf.txt | head -c 3":                                    "ok",
+		"head -c 4 " + root + "b/utf.txt":                                                 "oké",
+	} {
+		if got := run(cmd, false).Content[0].(*mcp.TextContent).Text; got != want {
+			t.Fatalf("%s: got %q, want %q", cmd, got, want)
+		}
+	}
+	for _, line := range []string{
+		"grep -R hit " + root + "a/link.log",
+		"grep hit " + root + "a | head -c -1", "head -c 1048577 " + root + "b/utf.txt",
+		"grep -R hit " + root + "a/first.md " + root + "b/list.md",
+		"grep hit " + root + "b/*.md", "grep hit " + root + "a/*.md /other.host/docs",
+		"grep hit /other.host/docs/*.md", "grep hit '" + root + "a/*.md'",
+		"grep hit " + root + "a/first.md " + root + "private/hidden.md",
+		"grep hit " + root + "a/*.md --cursor nope", "nohup grep hit " + root + "a/*.md",
+		"grep -R hit " + root + "a --include='['", "grep hit " + root + "a --include=../*",
+	} {
+		run(line, true)
+	}
+	cmd := "grep -i hit " + root + "a --include=*.md --limit 1"
+	data := run(cmd, false).StructuredContent.(object)
+	token := data["next_cursor"].(string)
+	run(strings.Replace(cmd, "*.md", "*.txt", 1)+" --cursor "+token, true)
+	if got := show(run(cmd+" --cursor "+token, false)); !strings.Contains(got, "charlie") {
+		t.Fatal(got)
+	}
+	data = run("grep -i hit "+root+"a/*.md --limit 1", false).StructuredContent.(object)
+	if data["next_cursor"] != nil || data["truncated"] != true || len(data["entries"].([]any)) != 1 {
+		t.Fatal("expected a shared limit without a misleading cursor", data)
+	}
+	for _, suffix := range []string{" --json | head -1", " --json; ls /", " --json;", " --json 2>/dev/null | head -c 1024"} {
+		r := run("grep "+root+"b/read.md hit"+suffix, false)
+		if !json.Valid([]byte(r.Content[0].(*mcp.TextContent).Text)) {
+			t.Fatal("missing JSON result", show(r))
+		}
+	}
+	for line, code := range map[string]string{
+		"grep -E " + root + "a '['":                                    "regexp",
+		"ls " + root + "a | grep -Z hit":                               "grep_filter",
+		"grep -i hit " + root + "a/*.md --limit 1 | wc -l":             "incomplete_search",
+		"grep -i hit " + root + "a/*.md --limit 1 --json | head -c 10": "incomplete_search",
+	} {
+		if issue := IssueCode(run(line, true)); issue != code {
+			t.Fatalf("%s: got issue %q, want %q", line, issue, code)
+		}
+	}
+	rules["docs/a/first.md"] = "ls"
+	run("grep -i hit "+root+"a/*.md", true)
+}
 
 func TestSearchPagesAndParallelOrder(t *testing.T) {
 	p, dir, _ := fixture(t)

@@ -480,6 +480,16 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600 }
 #terminal>div>.error {color:#ff9f9f}
 .filters {display:flex;align-items:end;flex-wrap:wrap;gap:.6rem}
 .filters select {display:block;width:100%;margin-top:.25rem;padding:.45rem .6rem}
+#shell-stats {font-size:.92rem;margin-top:1rem}
+#shell-groups {display:grid;gap:.65rem;margin-top:.7rem;overflow-wrap:anywhere}
+.shell-rows:has(> :nth-child(6)) {max-height:max(24rem,55vh);overflow:auto}
+.shell-row {display:grid;grid-template-columns: .5fr 1.25fr 1fr 1.25fr;align-items:center;
+  gap:.35rem 1rem;padding:.65rem 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.shell-row small {display:block}
+.shell-row code {font-weight:600}
+@media (max-width:950px) {
+  .shell-row {grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)}
+}
 #records {margin-block:1.2rem}
 .record {border-top:1px solid var(--line);font-size:.93rem;overflow-wrap:anywhere}
 .record summary {display:grid;grid-template-columns:1rem 11rem 1fr auto;align-items:center;

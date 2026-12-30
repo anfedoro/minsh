@@ -2,8 +2,9 @@
 
 [Quick start](quick-start.md) · [Playground](#playground) · [Client configuration](#client-configuration) · [Shell guide](#shell-guide) · [Recovery](#first-sign-in-and-recovery)
 
-This guide covers **MINSH 0.4.0**. Upgrade the server first.
-Older clients can reconnect while you update each host in **Hosts**.
+This guide covers **MINSH 0.4.1**. Upgrade the server first.
+Clients on 0.4.0 can reconnect while you update each host in **Hosts**.
+Until a host has 0.4.1, search one explicit path per `grep` call.
 [Upgrading an existing installation](#upgrade-from-earlier-minsh-builds)
 requires preserving the server database and the client profile.
 
@@ -55,7 +56,7 @@ and public origin. Stop the old instance before starting its replacement.
 
 ### Offline Docker Compose package (Linux x86-64)
 
-Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.4.0/minsh-server.tar.gz). The target
+Download the [Linux server archive](https://github.com/anfedoro/minsh/releases/download/v0.4.1/minsh-server.tar.gz). The target
 needs Docker with Compose and `sha256sum`. It needs no registry access,
 Python, Git or source checkout. Verify the archive against the SHA-256
 received through an independent trusted channel **before extracting it**.
@@ -280,7 +281,7 @@ the executable and keep the original for rollback.
 
 ### Offline installation
 
-The 0.4.0 server distribution includes a separate offline installer
+The 0.4.1 server distribution includes a separate offline installer
 for Linux x86-64 and Apple silicon. Use `install-client.sh`, the matching
 binary and `SHA256SUMS` from that verified distribution together.
 
@@ -942,6 +943,43 @@ between icons and labels on desktop and opens the menu on mobile.
 - Overview and the live map refresh their snapshots every 30 seconds while
   visible. Use **Refresh** to reload Events or check a snapshot immediately.
 
+### Shell diagnostics
+
+In **Events**, expand **Shell diagnostics** to see recurring problems in the
+last seven UTC days. Choose a UTC date to narrow the period. The category
+and result filters apply to the event list only. Collection starts with
+the 0.4.1 upgrade. Earlier events do not populate the counters.
+A gap warning means some calls may be missing.
+
+![Shell diagnostics in Events showing a rejected flag, a client error and a linked correction on a test installation](shell-diagnostics.png)
+
+Each row counts one kind of problem against all calls with the same command,
+source, model and reasoning effort. A command in a sequence counts separately.
+Playground has its own totals and stays out of external MCP activity.
+The counters store fixed labels and counts. They exclude arguments, paths,
+prompts, replies, credentials and identities. The console omits unknown model
+names and reasoning levels.
+
+Use the stage to decide what to check first.
+
+- **During validation** means the server rejected the command before dispatch.
+  For an unsupported flag, consult `help grep` or the corresponding command help.
+- **At the router** can indicate a missing grant. Review the selected hosts
+  and operations. A connection change with unchanged permissions is an
+  interruption in transit. Check the outcome before repeating a call.
+- **On the client** means the request reached the host. For example, a host
+  running 0.4.1 can report an invalid regular expression. An older client
+  may report only that execution failed.
+
+An MCP client can explicitly link a correction to a validation error. Copy
+`result._meta["minsh.dev/errorId"]` into `params._meta["minsh.dev/corrects"]`
+on the corrected `tools/call`. Use the same key and command type for one
+standalone operation. Each reference can be used once within five minutes
+while the server holds it in memory. A later success alone does not count
+as a correction. Unlinked calls, including Playground calls, and uncertain
+outcomes leave the correction unknown. MINSH never retries a command
+automatically.
+
 ### Inspect a request
 
 In **Events**, expand a call and choose **Show on map**. The map opens a
@@ -1219,7 +1257,7 @@ with the qualified name in column zero. Check `cols` before selecting a
 column for a different query. Pass a name from your search to
 `get_code_snippet` in place of `demo.Router`.
 
-With the 0.4.0 client and server, group absolute paths on one host. Place
+Since 0.4.0, `ls` and `cat` can group absolute paths on one host. Place
 flags before the paths and options such as `--lines` after them.
 
 ```sh
@@ -1277,8 +1315,10 @@ some entries could not be read. A cursor resumes the walk, not a snapshot
 of all files. Restart if the source tree changes. Narrow the scope before
 using a counting pipeline. Partial and resumed pages cannot feed filters.
 
+### Search file contents
+
 Use `grep /devhost.host/projects 'TODO'` to search file contents recursively.
-Line numbers and recursion are automatic. Put the path before the pattern.
+Line numbers and recursion are automatic. This form also works on 0.4.0.
 By default, `grep` matches literal text. Use `-E` for a Go regular expression,
 both in a search and after a pipe. Put the expression in single quotes to
 preserve backslashes, anchors and alternatives.
@@ -1288,6 +1328,30 @@ grep -E /devhost.host/projects 'func.*Execute'
 grep -E /devhost.host/projects 'func \(e \*Engine\) Execute'
 find /devhost.host/projects -name '*.go' | grep -E '(router|engine)_test\.go$'
 ```
+
+With 0.4.1 on both ends, put the pattern first to search several absolute
+paths or unquoted path globs on one host. Use one `--include` filename
+glob to filter files at every depth. A filename glob has no slash and can
+contain up to 256 bytes.
+
+```sh
+grep -Rin --include='*.md' 'setup' /devhost.host/projects /devhost.host/notes
+grep -hin 'setup' /devhost.host/notes/*.md /devhost.host/projects/*/README.md
+grep /devhost.host/notes -i 'setup'
+grep /devhost.host/notes 'setup' --json 2>/dev/null | head -c 1024
+```
+
+`-R` and `-r` both keep the existing recursion and symlink rules. Each path
+requires permission. `-h` omits filenames in text output and `-hn` retains
+line numbers. Structured matches still identify the source. Use `--json`
+before a pipe to filter the serialized search result, or before `;` to format
+that search within a sequence. `head -c N` returns up to N bytes of text,
+ending at a UTF-8 character boundary. A preview may contain incomplete JSON.
+
+The whole search shares one scan budget and result limit. For a truncated
+batch, narrow the search or repeat it with one concrete path. Cursors and
+background jobs require a single concrete path. Keep the same filename
+filter when resuming. A pipeline rejects incomplete search input.
 
 Each line matches at most once. Escape parentheses to match them literally.
 Expressions are limited to 256 bytes and 512 compiled instructions. Invalid
@@ -1372,10 +1436,17 @@ by the server.
 
 ## Upgrade from earlier MINSH builds
 
-When upgrading from 0.3.2 through 0.3.6, keep the server database and each client profile.
+For an upgrade from 0.4.0, [back up the server](#backup-and-upgrade) and keep
+the database and each client profile. Existing pairings and grants carry over.
+The server provides [Shell diagnostics](#shell-diagnostics) immediately.
+Update clients for the new [search syntax](#search-file-contents), byte
+previews and detailed client error categories. During a rolling upgrade the
+server can advertise features that older clients cannot run yet.
+
+When upgrading from 0.3.2 through 0.3.7, keep the server database and each client profile.
 Update the server first. Existing keys retain their assignments and no MCP
 service becomes trusted automatically. In **Hosts**, choose **Check for updates**
-and **Update to 0.4.0** for one host at a time. Wait for **Updated and
+and **Update to 0.4.1** for one host at a time. Wait for **Updated and
 reconnected** and confirm the client version. On each host, the optional
 `minsh doctor --providers` check verifies its local catalog. Review the
 [service defaults](#discover-tools-in-the-console) before enabling trust.

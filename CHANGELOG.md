@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.1
+
+- **Shell diagnostics.** In Events, see which commands fail, how often and
+  where they stop. Seven days of counters distinguish external MCP calls
+  from Playground calls. Only explicitly linked corrections count. The
+  counters exclude arguments, file paths, results and identities.
+- **Search.** Use `grep` with several paths or unquoted globs on one host.
+  Filter filenames with `--include`, use `-R` without following symlinks
+  and hide filenames with `-h`. Each match still requires permission.
+- **Previews.** Format a search as JSON before a pipe or within a sequence.
+  Use `head -c N` for a byte-limited text preview that preserves UTF-8.
+  Incomplete searches cannot feed a pipeline.
+- **Routing.** A lost connection with unchanged permissions is recorded as
+  an interruption. Invalid paths such as `//` fail validation before dispatch.
+  Playground reports the command type even when validation fails early.
+- **Upgrade.** Back up the database, upgrade the server, then update each
+  host for the new syntax and detailed client diagnostics. Clients on 0.4.0
+  can reconnect and continue using their existing commands.
+
 ## 0.4.0
 
 - **Playground.** Test a prompt from the owner console with a model of your

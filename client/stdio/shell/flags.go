@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// Parse flags only before the virtual path. Once an operand begins, its
-// contents (including a leading dash in a grep pattern) are data.
+// Parse leading flags here. grepArguments handles the path-first form
+// and distinguishes an intervening flag from a literal like grep PATH '-i'.
 func (c *command) operands(a []string) ([]string, error) {
 	switch c.op {
 	case "find":
@@ -49,7 +49,7 @@ func (c *command) operands(a []string) ([]string, error) {
 	default:
 		return nil, syntax
 	}
-	allowed := map[string]string{"ls": "alhRtS", "tree": "ad", "cat": "n", "grep": "Ernivcl"}[c.op]
+	allowed := map[string]string{"ls": "alhRtS", "tree": "ad", "cat": "n", "grep": grepFlags}[c.op]
 	usage := syntax
 	if c.op == "grep" {
 		msg, _, _ := strings.Cut(topics["grep"], "\n")
@@ -61,6 +61,14 @@ func (c *command) operands(a []string) ([]string, error) {
 		a = a[1:]
 		if arg == "--" {
 			break
+		}
+		if c.op == "grep" && (arg == "--include" || strings.HasPrefix(arg, "--include=")) {
+			var err error
+			a, err = c.grepInclude(arg, a)
+			if err != nil {
+				return nil, err
+			}
+			continue
 		}
 		if c.op == "tree" && arg == "-L" {
 			if len(a) == 0 || depth != "" {
@@ -86,29 +94,13 @@ func (c *command) operands(a []string) ([]string, error) {
 			}
 			continue
 		}
-		if len(arg) < 2 {
+		if !c.addFlags(arg, allowed) {
 			return nil, usage
-		}
-		for _, f := range arg[1:] {
-			if !strings.ContainsRune(allowed, f) || strings.ContainsRune(c.flags, f) {
-				return nil, usage
-			}
-			c.flags += string(f)
 		}
 	}
 	if c.op == "grep" {
-		c.regex = strings.Contains(c.flags, "E")
-		if len(a) > 2 && !slices.Contains([]string{"--limit", "--cursor", "--depth", "-limit", "-cursor", "-depth"}, a[2]) {
+		if len(a) < 1 {
 			return nil, usage
-		}
-		if len(a) < 1 || strings.Contains(c.flags, "c") && strings.Contains(c.flags, "l") {
-			return nil, usage
-		}
-		if !strings.HasPrefix(a[0], "/") {
-			if len(a) < 2 || !strings.HasPrefix(a[1], "/") {
-				return nil, usage
-			}
-			a[0], a[1] = a[1], a[0]
 		}
 	} else if c.op == "tree" {
 		if depth != "" {
@@ -125,6 +117,19 @@ func (c *command) operands(a []string) ([]string, error) {
 		c.reader = []string{"cat", "-n"}
 	}
 	return a, nil
+}
+
+func (c *command) addFlags(arg, allowed string) bool {
+	if len(arg) < 2 {
+		return false
+	}
+	for _, f := range arg[1:] {
+		if !strings.ContainsRune(allowed, f) || strings.ContainsRune(c.flags, f) {
+			return false
+		}
+		c.flags += string(f)
+	}
+	return true
 }
 
 func sortNodes(nodes []node, flags string) {

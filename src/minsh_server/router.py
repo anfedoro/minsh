@@ -22,6 +22,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from .auth import current_principal
 from .diagnostics import Scope
 from .models import DeviceMetadata
+from .shell_stats import CORRECTS, ERROR_ID, command_name
 from .storage import ApiKeyStore
 from .updates import ClientUpdate
 
@@ -51,6 +52,10 @@ def accepted(reply):
 
 class CommandError(ValueError):
     """Only operator-independent, safe syntax hints may reach the caller."""
+
+    def __init__(self, hint, construct="arguments", category="arguments"):
+        super().__init__(hint)
+        self.problem = (category, construct)
 
 
 def help_topic(pipeline: list[list[str]]) -> str | None:
@@ -89,14 +94,14 @@ def root_line(entry: dict, long: bool) -> str:
     return line
 
 
-def commands(line: str) -> list[tuple[str, list[list[str]]]]:
+def commands(line: str, event=None) -> list[tuple[str, list[list[str]]]]:
     """Retain the original bytes for each host. Never reparse unquoted data."""
     if not line or len(line.encode()) > 65536 or any(c in line for c in "\0\r\n"):
-        raise ValueError
+        raise CommandError("Expected one nonempty command line up to 65536 bytes", "command_line", "syntax")
     parts: list[list[str]] = [[]]
     word: list[str] = []
     quote = ""
-    escape = active = quoted = False
+    escape = active = quoted = last_json = False
     start = 0
     result = []
     help_flag = end_options = False
@@ -104,9 +109,9 @@ def commands(line: str) -> list[tuple[str, list[list[str]]]]:
     def finish(end):
         nonlocal parts, start, help_flag, end_options
         if not parts[-1]:
-            raise CommandError("Empty command or pipeline stage")
+            raise CommandError("Empty command or pipeline stage", "empty_stage", "syntax")
         if len(result) >= 16:
-            raise CommandError("Use at most 16 commands per request")
+            raise CommandError("Use at most 16 commands per request", "sequence_limit", "limit")
         name = parts[0][0]
         if (help_flag and name != "help" and (name != "nohup" or len(parts[0]) == 2)
                 and (name in TOPICS or name.startswith("/"))):
@@ -125,10 +130,10 @@ def commands(line: str) -> list[tuple[str, list[list[str]]]]:
             continue
         if redirected and ch not in " \t":
             if ch not in "|;" and not (pos > skip_until and line[pos:].rstrip(" \t") == "--json"):
-                raise CommandError("Expected end of stage after 2>/dev/null")
+                raise CommandError("Expected end of stage after 2>/dev/null", "redirect", "syntax")
             redirected = False
         if pos == len(line) and (escape or quote):
-            raise CommandError("unfinished quote or escape. Check matching quotes")
+            raise CommandError("unfinished quote or escape. Check matching quotes", "quoting", "syntax")
         if escape:
             word.append(ch)
             escape = False
@@ -145,6 +150,10 @@ def commands(line: str) -> list[tuple[str, list[list[str]]]]:
         elif ch in " \t|;":
             if active:
                 arg = "".join(word)
+                last_json = not quoted and arg == "--json"
+                if event is not None and len(parts) == 1 and (not parts[0] or parts[0] == ["nohup"]):
+                    # Preserve a safe verb even if lexing fails before route().
+                    event["action"] = command_name(arg)
                 if len(parts) == 1 and parts[0] and not quoted and not end_options:
                     help_flag |= arg == "--help"
                     end_options = arg == "--"
@@ -155,21 +164,28 @@ def commands(line: str) -> list[tuple[str, list[list[str]]]]:
             if ch == ";":
                 finish(pos)
             elif ch == "|":
-                if not parts[-1] or len(parts) >= 16:
-                    raise ValueError
+                if line.startswith("||", pos):
+                    raise CommandError("Conditional || is unsupported. Inspect the error before continuing", "conditional", "syntax")
+                if not parts[-1]:
+                    raise CommandError("Empty pipeline stage", "empty_stage", "syntax")
+                if len(parts) >= 16:
+                    raise CommandError("Use at most 16 stages per pipeline", "pipeline_limit", "limit")
+                if last_json and len(parts) == 1 and len(parts[0]) >= 4 and parts[0][0] == "grep":
+                    parts[0].pop()  # The host projects grep output before the filter.
                 parts.append([])
         elif ch == "2" and not active and line.startswith(discard, pos):
             if not parts[-1]:
-                raise CommandError("Expected a command before 2>/dev/null")
+                raise CommandError("Expected a command before 2>/dev/null", "redirect", "syntax")
             skip_until = pos + len(discard)
             redirected = True
         elif ch == "&" and line.startswith("&&", pos):
-            raise CommandError("use ; between independent commands. MINSH stops on the first error")
+            raise CommandError("use ; between independent commands. MINSH stops on the first error", "conditional", "syntax")
         elif ch == ">" and line.startswith(">&1", pos):
-            raise CommandError("omit 2>&1. MINSH returns errors directly")
+            raise CommandError("omit 2>&1. MINSH returns errors directly", "redirect", "syntax")
         elif ch in "&<>`$()":
             raise CommandError(
-                f"unquoted special character {ch!r}. Enclose literal patterns in single quotes"
+                f"unquoted special character {ch!r}. Enclose literal patterns in single quotes",
+                "redirect" if ch in "<>" else "expansion" if ch in "$`" else "shell_operator", "syntax",
             )
         elif not ch.isprintable():
             raise ValueError
@@ -181,15 +197,19 @@ def commands(line: str) -> list[tuple[str, list[list[str]]]]:
     return result
 
 
-def stages(line: str) -> list[list[str]]:
-    parsed = commands(line)
+def stages(line: str, event=None) -> list[list[str]]:
+    parsed = commands(line, event)
     if len(parsed) != 1:
         raise CommandError("Expected one pipeline")
     return parsed[0][1]
 
 
-def command_flags(op: list[str]) -> tuple[str, list[str]]:
-    allowed = {"ls": "alhRtS", "tree": "ad", "grep": "Ernivcl", "cat": "n"}
+GREP_USAGE = TOPICS["grep"].split("\n", 1)[0]
+GREP_FLAGS = "ErRnivclh"
+
+
+def command_flags(op: list[str], includes=None) -> tuple[str, list[str]]:
+    allowed = {"ls": "alhRtS", "tree": "ad", "grep": GREP_FLAGS, "cat": "n"}
     flags = ""
     pos = 1
     while pos < len(op) and op[pos].startswith("-"):
@@ -197,25 +217,81 @@ def command_flags(op: list[str]) -> tuple[str, list[str]]:
         pos += 1
         if arg == "--":
             break
+        if includes is not None and (arg == "--include" or arg.startswith("--include=")):
+            if arg == "--include":
+                if pos == len(op):
+                    raise CommandError(GREP_USAGE, "include")
+                includes.append(op[pos])
+                pos += 1
+            else:
+                includes.append(arg[10:])
+            continue
         if op[0] == "tree" and arg == "-L":
             if pos == len(op) or not op[pos].isascii() or not op[pos].isdigit() or not 1 <= int(op[pos]) <= 64:
                 raise ValueError
             pos += 1
             continue
         if op[0] == "grep" and len(arg) > 1 and arg[1] in "ABC":
+            n = arg[2:] or (op[pos] if pos < len(op) else "")
+            if not n.isascii() or not n.isdigit() or len(n) > 10 or int(n) > 1000:
+                raise CommandError("Use grep -A, -B or -C with 0..1000 lines", "context")
             if len(arg) == 2:
                 pos += 1
             continue
         if arg == "-" or any(c not in allowed[op[0]] or c in flags for c in arg[1:]) or len(set(arg[1:])) != len(arg)-1:
             if op[0] == "grep":
-                raise CommandError(TOPICS["grep"].split("\n", 1)[0])
-            raise ValueError
+                raise CommandError(GREP_USAGE, "flag")
+            raise CommandError("Unsupported or repeated flag. Run help for supported options", "flag")
         flags += arg[1:]
     return flags, op[pos:]
 
 
+def grep_paths(op, *, piped):
+    """Keep patterns out of routing, including absolute-looking patterns."""
+    includes = []
+    flags, args = command_flags(op, includes)
+    if not args:
+        raise CommandError(GREP_USAGE, "operands")
+    if args[0].startswith("/"):
+        paths = args[:1]
+        if len(args) == 3 and args[1].startswith("-") and not args[2].startswith(("-", "/")):
+            extra = args[1][1:]
+            if not extra or any(c not in GREP_FLAGS for c in extra) or len(set(flags + extra)) != len(flags + extra):
+                raise CommandError(GREP_USAGE, "flag")
+            flags += extra
+            args = [args[0], args[2]]
+        if len(args) == 1 and not piped:
+            raise CommandError(GREP_USAGE, "operands")
+        tail = args[2:]
+    else:
+        end = 1
+        while end < len(args) and args[end].startswith("/"):
+            end += 1
+        paths, tail = args[1:end], args[end:]
+        if not paths:
+            raise CommandError(GREP_USAGE, "host_path", "address")
+    if "l" in flags and "c" in flags:
+        raise CommandError(GREP_USAGE, "flag")
+    pos = 0
+    while pos < len(tail):
+        arg = tail[pos]
+        pos += 1
+        if arg.startswith("--include="):
+            includes.append(arg[10:])
+        elif arg == "--include" and pos < len(tail):
+            includes.append(tail[pos])
+            pos += 1
+        elif arg in ("--limit", "--cursor", "--depth", "-limit", "-cursor", "-depth") and pos < len(tail):
+            pos += 1
+        else:
+            raise CommandError(GREP_USAGE, "flag" if arg.startswith("-") else "operands")
+    if includes and (len(includes) > 1 or not 1 <= len(includes[0].encode()) <= 256 or "/" in includes[0]):
+        raise CommandError("Use one --include='*.md' filename glob (up to 256 bytes)", "include")
+    return paths
+
+
 def route(line: str, event=None, mount=None, *, target_path=None) -> str:
-    pipeline = stages(line)
+    pipeline = stages(line, event)
     if help_topic(pipeline):
         if event is not None:
             event["action"] = "help"
@@ -234,26 +310,22 @@ def route(line: str, event=None, mount=None, *, target_path=None) -> str:
         raise ValueError
     if event is not None:
         # Only fixed verbs cross the monitoring boundary. Never echo a user-supplied path.
-        event["action"] = op[0] if op[0] in (
-            "ls", "tree", "grep", "cat", "find", "kill", "diff", "sed", "head", "tail", "wc"
-        ) else "tool"
+        event["action"] = command_name(op[0])
         event["background"] = first[0] == "nohup"
-    if op[0] in ("ls", "tree", "grep", "cat"):
+    if op[0] == "grep":
+        args = grep_paths(op, piped=first[0] == "echo")
+        if len(args) > 1 and (first[0] == "nohup" or first[0] == "echo"):
+            raise CommandError("Use one exact path for background or JSON input", "multiple_paths")
+    elif op[0] in ("ls", "tree", "cat"):
         _, args = command_flags(op)
-        if op[0] == "grep" and len(args) > 2 and args[2] not in ("--limit", "--cursor", "--depth", "-limit", "-cursor", "-depth"):
-            raise CommandError(TOPICS["grep"].split("\n", 1)[0])
-        if op[0] == "grep" and len(args) > 1 and not args[0].startswith("/"):
-            args = [args[1], args[0], *args[2:]]
     elif op[0] in ("find", "kill", "diff"):
         args = op[1:]
     elif op[0] in ("sed", "head", "tail", "wc"):
         args = op[1:][-1:]
     else:
         args = op
-    if op[0] == "grep" and (not args or not args[0].startswith("/")):
-        raise CommandError(TOPICS["grep"].split("\n", 1)[0])
     if not args:
-        raise ValueError
+        raise CommandError("Missing path. Run help for the command list", "operands")
     target = args[0]
     if target in ("/", "/AGENTS.md"):
         if (
@@ -266,10 +338,10 @@ def route(line: str, event=None, mount=None, *, target_path=None) -> str:
             raise ValueError
         return "/"
     parts = target.rstrip("/").split("/")
-    if target.startswith("/") and not parts[1].endswith(".host"):
+    if target.startswith("/") and (len(parts) < 2 or not parts[1].endswith(".host")):
         raise CommandError(
             "Invalid command or host path. Use ls / then ls /NAME.host/ to find "
-            "virtual mounts. OS paths returned by services may differ."
+            "virtual mounts. OS paths returned by services may differ.", "host_path", "address"
         )
     if (
         not target.startswith("/")
@@ -277,11 +349,11 @@ def route(line: str, event=None, mount=None, *, target_path=None) -> str:
         or "\\" in target
         or any(p in (".", "..") for p in parts)
     ):
-        raise ValueError
+        raise CommandError("Invalid command or host path. Run help or ls / for absolute paths", "host_path", "address")
     paths = [parts]
-    if op[0] in ("ls", "cat"):
+    if op[0] in ("ls", "cat", "grep"):
         if any(c in parts[1] for c in "*?["):
-            raise CommandError("Use one named host")
+            raise CommandError("Use one named host", "host_glob", "address")
         for arg in args[1:]:
             if arg.startswith("-"):
                 break
@@ -289,7 +361,7 @@ def route(line: str, event=None, mount=None, *, target_path=None) -> str:
             if (not arg.startswith("/") or "//" in arg or "\\" in arg
                     or any(p in (".", "..") for p in extra)
                     or len(extra) < 2 or extra[1] != parts[1]):
-                raise CommandError("use absolute paths on one named host")
+                raise CommandError("use absolute paths on one named host", "multiple_paths", "address")
             paths.append(extra)
     if mount is not None:
         # A host-wide listing or mount glob also needs the held-service filter.
@@ -516,6 +588,8 @@ class Router:
                         result = None
                     elif message.get("type") == "result":
                         result = CallToolResult.model_validate(message["result"])
+                        if result.meta:
+                            result.meta.pop(ERROR_ID, None)
                     else:
                         result = fail("Host busy")
                 except KeyError, ValueError:
@@ -524,7 +598,10 @@ class Router:
                 resources = (channel.inventory or {}).get("resources", [])
                 if not any(r["kind"] == "mcp" and r["path"] == service for r in resources):
                     service = None
-                future.set_result((result, tag, service))
+                issue = message.get("shell_issue")
+                if message.get("type") != "result" or not result or not result.isError or not isinstance(issue, str):
+                    issue = None
+                future.set_result((result, tag, service, issue))
         finally:
             if self.channels.get(tid) is channel:
                 del self.channels[tid]
@@ -532,39 +609,50 @@ class Router:
                     self.journal.connection(tunnel.connector_id, "disconnected")
             channel.retire()
 
-    async def invoke(self, command, confirm=None, *, public=False, run=None):
+    async def invoke(self, command, confirm=None, *, public=False, run=None, corrects=None):
         single = partial(self._single, run=run) if run else self._single
         original = command
         command, as_json = output_mode(command) if public else (command, False)
         display = (original, as_json) if public else None
         if ";" not in command:
-            return await single(command, confirm, display)
+            return await single(command, confirm, display, corrects=corrects)
         try:
             parsed = commands(command)
         except ValueError:
             # Keep malformed requests in the regular error journal.
-            return await single(command, confirm, display)
-        if len(parsed) == 1:
-            return await single(parsed[0][0], confirm, display)
+            return await single(command, confirm, display, sequence=True)
+        # A grep in the middle of a sequence can select its own output
+        # format. Validate and dispatch exactly the same bytes in both passes.
+        steps = []
+        for raw, parts in parsed:
+            line, formatted = (output_mode(raw) if public and parts[0][0] == "grep"
+                               and len(parts) == 1 and len(parts[0]) >= 4 else (raw, False))
+            steps.append((line, (raw, True) if formatted else None))
+        if len(steps) == 1:
+            line, own_format = steps[0]
+            return await single(line, confirm, own_format or display, corrects=corrects)
 
         # Each operation gets fresh grant checks, its own request ID and audit
         # event. A one-shot approval cannot cover or replay a sequence.
-        for line, _ in parsed:
+        for line, _ in steps:
             try:
                 route(line)
             except ValueError:
-                return await single(line, None)
+                return await single(line, None, sequence=True)
         blocks, items = [], []
         deadline = monotonic() + (self.settings.request_execution_timeout_seconds or 130)
-        for index, (line, _) in enumerate(parsed, 1):
+        for index, (line, own_format) in enumerate(steps, 1):
             try:
                 async with asyncio.timeout(deadline - monotonic()):
-                    result = await single(line, None, sequence=True)
+                    if own_format:
+                        result = await single(line, None, own_format, sequence=True)
+                    else:
+                        result = await single(line, None, sequence=True)
             except TimeoutError:
                 result = fail("Sequence timed out. Check the last operation before retrying.")
             if result.isError:
                 blocks.append(TextContent(type="text", text=f"Command {index} failed. Sequence stopped."))
-            blocks.extend(public_result(result, False).content)
+            blocks.extend((result if own_format else public_result(result, False)).content)
             if not result.isError:
                 items.append(public_result(result, True).structuredContent)
             combined = CallToolResult(content=blocks, isError=result.isError,
@@ -575,14 +663,14 @@ class Router:
                 break
         return public_result(combined, as_json) if public else combined
 
-    async def _single(self, command, confirm, display=None, *, sequence=False, run=None):
+    async def _single(self, command, confirm, display=None, *, sequence=False, run=None, corrects=None):
         started = monotonic()
         token = secrets.token_hex(16)
         category = "internal_error"
         principal = run.principal if run else current_principal()
         event = {"id": sha256(token.encode()).hexdigest()[:32], "key": principal.key_id,
                  "action": "minsh", "sent": False, "returned": False}
-        context = {}
+        context = {"single_public": display is not None and not sequence}
         result = None
         if run:
             run.begin(display[0] if display else command)
@@ -600,8 +688,10 @@ class Router:
             raise
         finally:
             duration = round((monotonic() - started) * 1000, 3)
+            if self.journal:
+                shell = self.journal.record_shell(principal, event, category, context, run, result, corrects)
             if run:
-                run.finish(event, category, duration, result, sequence)
+                run.finish(event, category, duration, result, sequence and not display)
             elif self.journal:
                 outcome = category if category in ("success", "denied") else "error"
                 event.update(reason=category, outcome=outcome, duration=duration)
@@ -616,7 +706,7 @@ class Router:
                         )
                     except Exception:
                         LOGGER.warning("Request details unavailable")
-                self.journal.publish(principal.id, event, "finished")
+                self.journal.publish(principal.id, event, "finished", shell=shell)
             # Correlate with a frame without logging its raw ID or caller data.
             LOGGER.info(
                 "minsh_request",
@@ -645,11 +735,14 @@ class Router:
             mount = []
             host = route(command, event, mount, target_path=context.setdefault("target", []) if run else None)
         except CommandError as exc:
+            context["problem"] = exc.problem
             return fail(str(exc)), "invalid_command"
         except ValueError:
+            context["problem"] = ("syntax", "unknown")
             return fail(
                 "Invalid command or host path. Run help or ls / for absolute paths"
             ), "invalid_command"
+        event["local"] = host == "/"
         if run:
             context["alias"] = host
             run.route(event, host)
@@ -790,11 +883,11 @@ class Router:
                 self.settings.request_execution_timeout_seconds or 130
             ):
                 async with channel.sending:
-                    if (await routes_for(principal)).get(
-                        host
-                    ) != row or self.current(row) is not channel:
+                    if (await routes_for(principal)).get(host) != row:
                         outcome = "denied"
                         return fail(), "denied"
+                    if self.current(row) is not channel:
+                        return fail("Host connection changed before dispatch"), "interrupted"
                     connector = row["connector_id"]
                     held = set(self.recovery.get(connector, {}))
                     held.update(name for owner, name in self.holds if owner == connector)
@@ -839,7 +932,9 @@ class Router:
                 reply = await future
                 if reply is None:
                     return fail("Connection lost; outcome unknown"), "interrupted"
-                result, tag, service = reply
+                result, tag, service, issue = reply
+                if issue:
+                    context["client_issue"] = issue
                 event["returned"] = True
                 if service:
                     event["service"] = service
@@ -854,11 +949,13 @@ class Router:
                                     and target == "/" + host + "/" + item["path"]):
                                 event["tool"] = item["path"].split("/")[-1]
                                 break
-                if (await routes_for(principal)).get(host) != row or self.current(
-                    row
-                ) is not channel:
+                # Discard stale replies in both cases. A disconnect alone
+                # says nothing about whether the key still has permission.
+                if (await routes_for(principal)).get(host) != row:
                     outcome = "denied"
                     return fail(), "denied"
+                if self.current(row) is not channel:
+                    return fail("Host connection changed. Outcome unknown"), "interrupted"
                 if result is None:
                     if (
                         not cached
@@ -939,6 +1036,8 @@ class Router:
 
 def output_mode(command: str) -> tuple[str, bool]:
     raw = command.rstrip(" \t")
+    if raw.endswith((" 2>/dev/null", "\t2>/dev/null")):
+        raw = raw[:-len("2>/dev/null")].rstrip(" \t")
     if raw.endswith((" --json", "\t--json")):
         try:
             last = commands(command)[-1][1][-1]
@@ -1024,6 +1123,8 @@ def create_gateway(settings, router, *, interactive=False):
             response = await session.elicit_form(message, FORM, ctx.request_context.request_id)
             return accepted(response.model_dump(exclude_none=True))
 
-        return await router.invoke(command, confirm if interactive else None, public=True)
+        meta = ctx.request_context.meta
+        corrects = (meta.model_extra or {}).get(CORRECTS) if meta else None
+        return await router.invoke(command, confirm if interactive else None, public=True, corrects=corrects)
 
     return server

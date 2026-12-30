@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from . import shell_stats
 from .auth.owner import one, rows
 from .diagnostics import Diagnostics
 
@@ -29,6 +30,7 @@ class Journal:
     def __init__(self, owners):
         self.owners = owners
         self.diagnostics = Diagnostics()
+        self.corrections = shell_stats.Corrections()
         self.pending = asyncio.Queue(1024)
         self.listeners = {}
         self.failed = Counter()
@@ -51,7 +53,7 @@ class Journal:
         self.pending.put_nowait(row)
         self.wake.set()
 
-    def publish(self, principal, event, stage):
+    def publish(self, principal, event, stage, *, shell=None):
         frame = {**event, "stage": stage, "time": utc()}
         for queue, owner in self.listeners.items():
             if owner != principal:
@@ -62,7 +64,20 @@ class Journal:
                 queue.put_nowait({"stage": "gap"})
             queue.put_nowait(frame)
         if stage == "finished":
-            self.enqueue({**frame, "principal": principal, "kind": frame.get("kind", "call")})
+            self.enqueue({**frame, "principal": principal, "kind": frame.get("kind", "call"),
+                          "_shell": shell})
+
+    def record_shell(self, principal, event, outcome, context, run, result, corrects):
+        item = shell_stats.sample(utc()[:10], event, outcome, context, run)
+        if run:
+            # Test calls count only in their own aggregates, never in the
+            # external client history, live stream or Overview.
+            self.enqueue({"kind": "shell", "principal": principal.id, "_shell": (item, None)})
+            return None
+        link = None
+        if context.get("single_public") and principal.key_id and not self.pending.full():
+            link = self.corrections.link(principal.key_id, item, outcome, result, corrects, event["id"])
+        return item, link
 
     @asynccontextmanager
     async def running(self):
@@ -76,6 +91,7 @@ class Journal:
             await db.execute("""CREATE TABLE IF NOT EXISTS minsh_monitor (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), started TEXT NOT NULL)""")
             await db.execute("INSERT OR IGNORE INTO minsh_monitor VALUES(1,?)", (utc(),))
+            await shell_stats.initialize(db)
             await self.prune(db)
         self.closing = False
         writer = asyncio.create_task(self._run())
@@ -86,6 +102,7 @@ class Journal:
             self.closing = True
             self.wake.set()
             await writer
+            self.corrections.pending.clear()
 
     async def _run(self):
         while not self.closing or not self.pending.empty() or self.failed:
@@ -99,6 +116,7 @@ class Journal:
 
     @staticmethod
     async def prune(db):
+        await db.execute("DELETE FROM minsh_shell_daily WHERE day < date('now','-6 days')")
         await db.execute("""DELETE FROM minsh_events WHERE created < date('now','-6 days')
             OR rowid <= (SELECT rowid FROM minsh_events ORDER BY rowid DESC LIMIT 1 OFFSET ?)""",
                          (MAX_ROWS,))
@@ -114,6 +132,7 @@ class Journal:
             async with self.owners.transaction() as db:
                 principal = (await one(db, "SELECT principal FROM minsh_owner"))[0]
                 increments = Counter()
+                shell = []
                 for hour, n in failed.items():
                     increments[hour, "auth"] += n
                     increments[hour[:10], "auth"] += n
@@ -125,6 +144,10 @@ class Journal:
                     elif item["principal"] != principal:
                         continue
                     else:
+                        if observation := item.pop("_shell", None):
+                            shell.append(observation)
+                        if item["kind"] == "shell":
+                            continue
                         prefix = "protocol_" if item["kind"] == "protocol" else ""
                         for size in (10, 13):
                             increments[item["time"][:size], prefix + item["outcome"]] += 1
@@ -135,6 +158,7 @@ class Journal:
                 await db.executemany("""INSERT INTO minsh_activity VALUES(?,?,?,?)
                     ON CONFLICT(principal,bucket,outcome) DO UPDATE SET calls=calls+excluded.calls""",
                     [(principal, bucket, result, count) for (bucket, result), count in increments.items()])
+                await shell_stats.store(db, shell)
                 await self.prune(db)
         except Exception:
             self.gaps = True
@@ -192,6 +216,16 @@ def mount_events(app, journal, headers):
                 raise HTTPException(400, "Invalid offset.")
             page = await journal.history(db, principal, day, category, outcome, offset)
             return JSONResponse(page, headers=headers)
+
+    @app.get("/admin/events/shell", include_in_schema=False)
+    async def shell(request: Request, day: str = ""):
+        async with owners.transaction(write=False) as db:
+            if not await session(request, db):
+                raise HTTPException(401, "Sign in again.")
+            if day and (len(day) != 10 or not (await one(db, "SELECT date(?) = ?", (day, day)))[0]):
+                raise HTTPException(400, "Invalid UTC date.")
+            data = await shell_stats.read(db, day)
+            return JSONResponse({**data, "gaps": journal.gaps}, headers=headers)
 
     @app.get("/admin/events/history", include_in_schema=False)
     async def history(request: Request, key: str, host: str):

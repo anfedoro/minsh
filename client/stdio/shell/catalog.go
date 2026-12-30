@@ -649,7 +649,7 @@ func (v *volume) prepareTool(ctx context.Context, c command, current func() bool
 			return nil, unknownOutcome
 		}
 		if r.IsError {
-			return failure(errors.New("downstream tool returned an error")), nil
+			return failure(toolFailure), nil
 		}
 		return r, nil
 	}, nil
